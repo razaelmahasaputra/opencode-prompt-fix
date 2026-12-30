@@ -68,9 +68,9 @@ ok "Cloned $REPO_URL"
 step 3 "$TOTAL" "Installing OpenAI SDK dependency"
 cd "$PLUGIN_DIR"
 if command -v bun >/dev/null 2>&1; then
-  bun install --no-audit --no-fund >/dev/null 2>&1
+  bun install --production --no-audit --no-fund >/dev/null 2>&1
 else
-  npm install --no-audit --no-fund >/dev/null 2>&1
+  npm install --omit=dev --no-audit --no-fund >/dev/null 2>&1
 fi
 ok "Dependencies installed"
 

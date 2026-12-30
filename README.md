@@ -30,7 +30,8 @@ OpenCode loads plugins from your global config directory. Copy this folder there
 git clone https://github.com/razaelmahasaputra/opencode-prompt-fix
 cp -r opencode-prompt-fix ~/.config/opencode/plugins/prompt-ai-grammar-fix
 cd ~/.config/opencode/plugins/prompt-ai-grammar-fix
-bun install
+bun install --production
+# or: npm install --omit=dev
 ```
 
 Restart OpenCode, or run `/reload` in the TUI. The plugin depends on the `openai` package; the local copy needs its own `node_modules`, which the `bun install` above provides. Published installs get it automatically.
@@ -40,7 +41,7 @@ The plugin id is `prompt.ai-grammar-fix`. The key binding is `Ctrl+Alt+G`.
 ### Option B: npm package
 
 ```sh
-bun install
+bun install --production
 npm publish
 ```
 
