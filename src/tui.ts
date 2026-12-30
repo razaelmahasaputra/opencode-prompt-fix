@@ -8,7 +8,16 @@ import {
   revise,
   writeRevisedText,
   type RendererLike,
+  type PromptStyle,
 } from "./core.ts"
+
+const STYLE_LABELS: Record<PromptStyle, string> = {
+  fix: "Fix prompt grammar",
+  revised: "Revise prompt for clarity",
+  technical: "Make prompt technical",
+  humanized: "Humanize prompt",
+  typo: "Fix typos only",
+}
 
 export default Plugin.define({
   id: "prompt.ai-grammar-fix",
@@ -17,9 +26,8 @@ export default Plugin.define({
     const toast = (message: string, variant: ToastVariant = "info") =>
       context.ui.toast.show({ message, variant })
 
-    async function run() {
+    async function run(style: PromptStyle = "fix", input?: string) {
       if (busy) return
-      // The one cast we need: CliRenderer gives us no typed way to reach the prompt.
       const ta = findPromptTextarea(context.renderer as unknown as RendererLike)
       if (!ta)
         return toast(
@@ -27,17 +35,18 @@ export default Plugin.define({
           "error",
         )
 
-      const draft = readTextareaText(ta)
+      const draft = (input && input.trim()) ? input.trim() : readTextareaText(ta)
       if (!draft.trim()) return toast("Your draft is empty, so there's nothing to tidy up yet.")
       if (ATTACHMENT_RE.test(draft))
         return toast("Looks like there's a paste or attachment in there. I left your draft alone so nothing gets lost.", "error")
 
       busy = true
-      toast("Tidying up your prompt...")
+      toast(`Working on your prompt (${style})...`)
       try {
         const optModel = context.options.model
         const result = await revise(draft, {
           model: typeof optModel === "string" ? optModel : undefined,
+          style,
         })
 
         if (readTextareaText(ta) !== draft)
@@ -57,19 +66,46 @@ export default Plugin.define({
       }
     }
 
+    const commands: any[] = ([
+      ["fix", "fix"],
+      ["revised", "revised"],
+      ["technical", "technical"],
+      ["humanized", "humanized"],
+      ["typo", "typo"],
+    ] as const).map(([name, style]) => ({
+      id: `prompt.ai-grammar-fix.${style}`,
+      title: `${STYLE_LABELS[style]} (Groq)`,
+      description: `Rewrites your current draft using the "${style}" style.`,
+      bind: false as const,
+      palette: true as const,
+      slash: { name: `prompt:${name}`, arguments: true as const },
+      run: (input?: string) => run(style, input),
+    }))
+
+    commands.unshift({
+      id: "prompt.ai-grammar-fix",
+      title: "Fix prompt grammar (Groq)",
+      description: "Tidies the grammar and spelling in your current draft with Groq, without sending it.",
+      bind: "ctrl+alt+g",
+      palette: true,
+      slash: { name: "prompt", arguments: true as const },
+      run: (input?: string) => {
+        const raw = (input ?? "").trim()
+        // Support "/prompt:fix text" or "/prompt fix text" or "/prompt text"
+        const m = raw.match(/^:?([a-z]+)\s*(.*)$/i)
+        const first = m ? m[1].toLowerCase() : ""
+        const rest = m ? m[2] : raw
+        const styles = ["fix", "revised", "technical", "humanized", "typo"] as PromptStyle[]
+        const style = styles.includes(first as PromptStyle) ? (first as PromptStyle) : "fix"
+        const text = styles.includes(first as PromptStyle) ? rest : raw
+        return run(style, text)
+      },
+    })
+
     context.keymap.layer(() => ({
       mode: "global",
       priority: 50,
-      commands: [
-        {
-          id: "prompt.ai-grammar-fix",
-          title: "Fix prompt grammar (Groq)",
-          description: "Tidies the grammar and spelling in your current draft with Groq, without sending it.",
-          bind: "ctrl+alt+g",
-          palette: true,
-          run,
-        },
-      ],
+      commands,
       bindings: ["prompt.ai-grammar-fix"],
     }))
   },
