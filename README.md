@@ -12,6 +12,16 @@ The plugin never submits a prompt and never sends your draft as a chat message.
 
 ## Install
 
+### Quick install (recommended)
+
+Run the universal installer. It clones the plugin, installs dependencies, registers the keybinding, and adds environment placeholders to your shell startup file:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/razaelmahasaputra/opencode-prompt-fix/main/install.sh | bash
+```
+
+Then open your shell startup file (usually `~/.bashrc`), replace `ISI_API_KEY_GROQ_DI_SINI` with your real key, run `source ~/.bashrc`, and type `/reload` in OpenCode.
+
 ### Option A: local plugin folder (no registry)
 
 OpenCode loads plugins from your global config directory. Copy this folder there:
