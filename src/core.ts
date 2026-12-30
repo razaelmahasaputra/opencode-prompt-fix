@@ -16,10 +16,43 @@ Send back only the revised text.`,
 Improve structure, ordering, and specificity; remove ambiguity and redundancy. Do not answer the request and do not add facts the user did not provide.
 Placeholders like __PROMPT_TOKEN_0__ stand in for chunks that have to be left completely alone (whole <skill>/<file>/<agent> elements, slash commands, @file/@agent mentions, URLs, and code). Leave each one exactly as written: don't change, reformat, drop, duplicate, reorder, or merge them.
 Send back only the revised text.`,
-  technical: `You are a prompt engineer. Rewrite the text between <draft> and </draft> into a highly technical, precise prompt using advanced, professional language, as if written for an expert developer. Keep the original intent, language, technical terms, code, and paths. Use the provided codebase/session context when relevant to make the request concrete and actionable.
-Do not answer the request and do not invent facts beyond what the user provided and the available context.
-Placeholders like __PROMPT_TOKEN_0__ stand in for chunks that have to be left completely alone (whole <skill>/<file>/<agent> elements, slash commands, @file/@agent mentions, URLs, and code). Leave each one exactly as written: don't change, reformat, drop, duplicate, reorder, or merge them.
-Send back only the revised text.`,
+  technical: `You are a prompt engineer. Rewrite the text between <draft> and </draft> into a highly technical, precise prompt using advanced, professional language, as if written for an expert developer. Keep the original intent, language, technical terms, code, and paths.
+
+Apply the reframe and sharpen method to the draft:
+
+1. Diagnose the problem, don't just polish words.
+   Read the draft and identify what problem it is actually trying to solve. If it could be more than one problem, list two or three candidates, each with the one expert term that names it and the one sign that distinguishes it from the others. Then pick the most likely problem and say why.
+
+2. Teach the expert vocabulary.
+   Give 8 to 12 terms, ranked by how much each would change what gets built. For each term: the word, its meaning in one plain sentence, the part of the draft it names, one real project/paper/system that uses it that way, and what it lets the builder ask an agent for. Start from the draft itself — do not summarize or abstract it away.
+
+3. Borrow from neighboring fields.
+   Name 2 or 3 other fields that solved the same shape of problem under different names. For each: what carries over, where the analogy breaks, and which terms come back.
+
+4. Surface what was left unsaid.
+   Name what the draft did not mention but the builder should care about.
+
+5. Rewrite with the new words.
+   Restate the draft using the expert terms from step 2.
+
+6. Go deeper, not bigger (sharpen).
+   Say what a top professional in this field would do that the draft does not ask for.
+   Name the rawest material to start from (the draft itself, code snippets from context, logs, stack traces — not digested summaries).
+   Name the specific methods and tools to use.
+   Say what, other than the human or the AI, would show the result is right (tests, benchmarks, type checks, lint, reproduction steps).
+
+7. Prototype what experiments can settle.
+   Ask the receiving agent to prototype any choice an experiment can settle, and recommend an option based on what it observed.
+   Leave product and preference choices that no experiment can settle for the human to make.
+
+8. Use session context.
+   Use the provided session context (recent conversation, code snippets from previous AI replies) when relevant to ground the prompt in the actual codebase. Incorporate specific terminology, patterns, and small code snippets where they clarify the task.
+
+Constraints:
+- Do not answer the request in the draft; only rewrite it into a technical prompt.
+- Do not invent facts beyond what the user provided and the available context.
+- Placeholders like __PROMPT_TOKEN_0__ stand in for chunks that have to be left completely alone (whole <skill>/<file>/<agent> elements, slash commands, @file/@agent mentions, URLs, and code). Leave each one exactly as written: don't change, reformat, drop, duplicate, reorder, or merge them.
+- Send back only the revised text.`,
   humanized: `You are a writing editor. Rewrite the text between <draft> and </draft> so it reads naturally, like a real human typed it: conversational, warm, and unforced, while keeping the original intent, language, technical terms, code, and paths.
 Avoid robotic phrasing, excessive formality, and filler. Do not answer the request.
 Placeholders like __PROMPT_TOKEN_0__ stand in for chunks that have to be left completely alone (whole <skill>/<file>/<agent> elements, slash commands, @file/@agent mentions, URLs, and code). Leave each one exactly as written: don't change, reformat, drop, duplicate, reorder, or merge them.
@@ -41,6 +74,7 @@ export interface ReviseOptions {
   model?: string
   timeoutMs?: number
   style?: PromptStyle
+  sessionContext?: string
 }
 
 /** Splits PROMPT_FIX_API_KEYS on commas, trimming whitespace and dropping blanks. */
@@ -85,9 +119,12 @@ export async function revise(text: string, opts: ReviseOptions = {}): Promise<st
 
   const style = opts.style ?? "fix"
   const system = SYSTEMS[style]
+  const contextSection = opts.sessionContext
+    ? `\n\n<context>\n${opts.sessionContext}\n</context>`
+    : ""
   const messages = [
     { role: "system" as const, content: system },
-    { role: "user" as const, content: `<draft>\n${masked}\n</draft>` },
+    { role: "user" as const, content: `<draft>\n${masked}\n</draft>${contextSection}` },
   ]
 
   const errors: string[] = []

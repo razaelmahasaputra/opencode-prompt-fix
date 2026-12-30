@@ -42,17 +42,37 @@ async function buildSessionContext(context: {
   const currentSession = sessions.find((s) => s.location.directory === currentDir)
   if (!currentSession) return ""
 
-  // Get last ~5 user messages as context
   const messages = context.data.session.message.list(currentSession.id)
+
+  // Last ~5 user messages (what they asked)
   const userMessages = messages
     .filter((m) => m.type === "user" && m.text)
     .slice(-5)
     .map((m) => m.text!.slice(0, 500))
     .reverse()
 
-  if (userMessages.length === 0) return ""
+  // Last ~5 assistant replies; prefer short code snippets when present
+  const assistantMessages = messages
+    .filter((m) => m.type === "assistant" && m.text)
+    .slice(-5)
+    .map((m) => {
+      const text = m.text!
+      const codeBlock = text.match(/```[\s\S]*?```/)
+      return codeBlock ? codeBlock[0].slice(0, 800) : text.slice(0, 500)
+    })
+    .reverse()
 
-  return `Recent conversation in this session (${currentSession.title ?? currentSession.id}):\n${userMessages.map((t, i) => `${i + 1}. ${t}`).join("\n")}`
+  if (userMessages.length === 0 && assistantMessages.length === 0) return ""
+
+  const parts: string[] = []
+  if (userMessages.length > 0) {
+    parts.push(`Recent conversation in this session (${currentSession.title ?? currentSession.id}):\n${userMessages.map((t, i) => `${i + 1}. ${t}`).join("\n")}`)
+  }
+  if (assistantMessages.length > 0) {
+    parts.push(`Previous AI replies with code snippets:\n${assistantMessages.map((t, i) => `${i + 1}. ${t}`).join("\n")}`)
+  }
+
+  return parts.join("\n\n")
 }
 
 export default Plugin.define({
@@ -86,9 +106,14 @@ export default Plugin.define({
       toast(`Working on your prompt (${style})...`)
       try {
         const optModel = context.options.model
+        const sessionContext = await buildSessionContext({
+          location: context.location,
+          data: context.data,
+        })
         const result = await revise(draft, {
           model: typeof optModel === "string" ? optModel : undefined,
           style,
+          sessionContext,
         })
 
         const textareaAfter = readTextareaText(ta)
