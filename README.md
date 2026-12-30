@@ -31,8 +31,8 @@ Then open your shell startup file (usually `~/.bashrc`), replace `YOUR_API_KEY_H
 OpenCode loads plugins from your global config directory. Copy this folder there:
 
 ```sh
-git clone https://github.com/razaelmahasaputra/opencode-prompt-fix
-cp -r opencode-prompt-fix ~/.config/opencode/plugins/prompt-ai-grammar-fix
+git clone https://github.com/razaelmahasaputra/opencode-prompt-fix prompt-ai-grammar-fix
+cp -r prompt-ai-grammar-fix ~/.config/opencode/plugins/
 cd ~/.config/opencode/plugins/prompt-ai-grammar-fix
 bun install --production
 # or: npm install --omit=dev

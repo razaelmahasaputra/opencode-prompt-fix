@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui"
 import type { ToastVariant, KeymapCommand } from "@opencode/plugin/tui/context"
+import type { LocationRef } from "@opencode/client"
 import {
   ATTACHMENT_RE,
   findPromptTextarea,
@@ -10,6 +11,7 @@ import {
   writeTextareaText,
   type RendererLike,
   type PromptStyle,
+  type ReviseOptions,
 } from "./core.ts"
 
 const STYLE_LABELS: Record<PromptStyle, string> = {
@@ -20,6 +22,39 @@ const STYLE_LABELS: Record<PromptStyle, string> = {
   typo: "Fix typos only",
 }
 
+/** Build a short session context summary for the technical prompt style. */
+async function buildSessionContext(context: {
+  location: LocationRef | undefined
+  data: {
+    session: {
+      list(): { id: string; location: { directory: string }; title?: string; projectID: string }[]
+      get(sessionID: string): { id: string; location: { directory: string }; title?: string; projectID: string } | undefined
+      message: {
+        list(sessionID: string): { id: string; type: string; text?: string; time: { created: number } }[]
+      }
+    }
+  }
+}): Promise<string> {
+  if (!context.location) return ""
+
+  const currentDir = context.location.directory
+  const sessions = context.data.session.list()
+  const currentSession = sessions.find((s) => s.location.directory === currentDir)
+  if (!currentSession) return ""
+
+  // Get last ~5 user messages as context
+  const messages = context.data.session.message.list(currentSession.id)
+  const userMessages = messages
+    .filter((m) => m.type === "user" && m.text)
+    .slice(-5)
+    .map((m) => m.text!.slice(0, 500))
+    .reverse()
+
+  if (userMessages.length === 0) return ""
+
+  return `Recent conversation in this session (${currentSession.title ?? currentSession.id}):\n${userMessages.map((t, i) => `${i + 1}. ${t}`).join("\n")}`
+}
+
 export default Plugin.define({
   id: "prompt.ai-grammar-fix",
   setup(context) {
@@ -27,7 +62,7 @@ export default Plugin.define({
     const toast = (message: string, variant: ToastVariant = "info") =>
       context.ui.toast.show({ message, variant })
 
-    async function run(defaultStyle: PromptStyle = "fix", input?: string) {
+    async function run(style: PromptStyle = "fix", input?: string) {
       if (busy) return
       const ta = findPromptTextarea(context.renderer as unknown as RendererLike)
       if (!ta)
@@ -37,31 +72,23 @@ export default Plugin.define({
         )
 
       const textareaBefore = readTextareaText(ta)
-      // Strip any slash command from the textarea content so only the draft remains.
+      // Strip any slash command prefix from the textarea content so only the draft remains.
       const draftFromTextarea = textareaBefore.replace(/\/prompt(?::\w+)?\s*/gi, "").trim()
 
-      // Slash commands pass their raw text as `input`; parse style + optional draft text.
-      const raw = (input ?? "").trim()
-      const m = raw.match(/^:?([a-z]+)\s*(.*)$/i)
-      const first = m ? m[1].toLowerCase() : ""
-      const rest = m ? m[2] : raw
-      const styleList = ["fix", "revised", "technical", "humanized", "typo"] as PromptStyle[]
-      const resolvedStyle = styleList.includes(first as PromptStyle) ? (first as PromptStyle) : "fix"
-      const draftFromInput = styleList.includes(first as PromptStyle) ? rest : raw
-
-      // Prefer draft text carried by the slash command; otherwise use the textarea draft.
-      const draft = draftFromInput || draftFromTextarea
+      // Slash commands pass their raw text after the command name as `input`.
+      // OpenCode clears the textarea before dispatching, so `input` is the draft.
+      const draft = input?.trim() || draftFromTextarea
       if (!draft.trim()) return toast("Your draft is empty, so there's nothing to tidy up yet.")
       if (ATTACHMENT_RE.test(draft))
         return toast("Looks like there's a paste or attachment in there. I left your draft alone so nothing gets lost.", "error")
 
       busy = true
-      toast(`Working on your prompt (${resolvedStyle})...`)
+      toast(`Working on your prompt (${style})...`)
       try {
         const optModel = context.options.model
         const result = await revise(draft, {
           model: typeof optModel === "string" ? optModel : undefined,
-          style: resolvedStyle,
+          style,
         })
 
         const textareaAfter = readTextareaText(ta)
@@ -74,10 +101,9 @@ export default Plugin.define({
           return toast(`That result came back missing something (${missing.join(", ").slice(0, 120)}), so I kept your original draft.`, "error")
 
         if (result === draft) return toast("Your prompt already reads fine, so I didn't change anything.", "info")
-        // If the draft came from slash-command input, the textarea may have been cleared;
-        // replace it wholesale. Otherwise use the surgical write to preserve chips.
-        const written =
-          draftFromInput ? writeTextareaText(ta, result) : writeRevisedText(ta, draft, result)
+        // Slash-command input: textarea was cleared, replace it wholesale.
+        // Keyboard shortcut: surgical write to preserve chips.
+        const written = input?.trim() ? writeTextareaText(ta, result) : writeRevisedText(ta, draft, result)
         if (!written) return toast("Couldn't put the revised text back into the prompt box.", "error")
         toast("Done. Give it a read before you hit Enter.", "success")
       } catch (e) {
@@ -100,7 +126,7 @@ export default Plugin.define({
       bind: false as const,
       palette: true as const,
       slash: { name: `prompt:${name}`, arguments: true as const },
-      run: () => run(style),
+      run: (input?: string) => run(style, input),
     }))
 
     commands.unshift({
