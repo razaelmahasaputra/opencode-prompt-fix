@@ -114,7 +114,7 @@ if ! grep -q "$MARKER" "$RC_FILE" 2>/dev/null; then
 
 # >>> opencode-prompt-fix env >>>
 # Replace the placeholder below with your real Groq/OpenAI-compatible key.
-export PROMPT_FIX_API_KEYS="ISI_API_KEY_GROQ_DI_SINI"
+export PROMPT_FIX_API_KEYS="YOUR_API_KEY_HERE"
 export PROMPT_FIX_BASE_URL="https://api.groq.com/openai/v1"
 export PROMPT_FIX_MODEL="openai/gpt-oss-20b"
 # <<< opencode-prompt-fix env <<<
@@ -127,7 +127,7 @@ fi
 # ---------- finish ----------
 step 6 "$TOTAL" "Finishing up"
 box "Almost done"
-printf "  ${BOLD}1.${RESET} Open ${YELLOW}%s${RESET} and replace ${YELLOW}ISI_API_KEY_GROQ_DI_SINI${RESET} with your real key.\n" "$RC_FILE"
+printf "  ${BOLD}1.${RESET} Open ${YELLOW}%s${RESET} and replace ${YELLOW}YOUR_API_KEY_HERE${RESET} with your real key.\n" "$RC_FILE"
 printf "  ${BOLD}2.${RESET} Run: ${CYAN}source %s${RESET}\n" "$RC_FILE"
 printf "  ${BOLD}3.${RESET} In OpenCode TUI, run: ${CYAN}/reload${RESET}\n"
 printf "  ${BOLD}4.${RESET} Type a draft, press ${CYAN}Ctrl+Alt+G${RESET}, review, then Enter.\n"

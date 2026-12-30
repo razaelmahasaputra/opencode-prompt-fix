@@ -20,7 +20,7 @@ Run the universal installer. It clones the plugin, installs dependencies, regist
 curl -fsSL https://raw.githubusercontent.com/razaelmahasaputra/opencode-prompt-fix/main/install.sh | bash
 ```
 
-Then open your shell startup file (usually `~/.bashrc`), replace `ISI_API_KEY_GROQ_DI_SINI` with your real key, run `source ~/.bashrc`, and type `/reload` in OpenCode.
+Then open your shell startup file (usually `~/.bashrc`), replace `YOUR_API_KEY_HERE` with your real key, run `source ~/.bashrc`, and type `/reload` in OpenCode.
 
 ### Option A: local plugin folder (no registry)
 
