@@ -56,7 +56,7 @@ Format: `MAJOR.MINOR.PATCH` in `package.json` `"version"`.
 - Every `npm publish` requires a unique, higher version than the registry.
 - Bump the version in `package.json` before publishing; commit and push.
 - Tag releases on GitHub: `git tag v<version> && git push --tags`.
-- Current version: `0.0.8`.
+- Current version: `0.0.9`.
 
 ## Environment variables
 
