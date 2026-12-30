@@ -4,6 +4,10 @@ An OpenCode TUI plugin. While you are typing a prompt draft, press a key and it 
 
 The plugin never submits a prompt and never sends your draft as a chat message.
 
+## Demo
+
+![Demo](demo.gif)
+
 ## Requirements
 
 - OpenCode 2.x with the TUI
