@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["tui.ts", "core.ts"]
+  "include": ["src/tui.ts", "src/core.ts"]
 }

@@ -115,9 +115,9 @@ bun test
 bun run typecheck
 ```
 
-- `core.ts`: logic without OpenCode dependencies, including token masking, restoration, guards, and the textarea write path.
-- `tui.ts`: the OpenCode TUI plugin, keybinding, and toasts.
-- `core.test.ts`: unit tests with a mocked fetch.
+- `src/core.ts`: logic without OpenCode dependencies, including token masking, restoration, guards, and the textarea write path.
+- `src/tui.ts`: the OpenCode TUI plugin, keybinding, and toasts.
+- `src/core.test.ts`: unit tests with a mocked fetch.
 
 Run the tests before changing the masking rules. The tests cover whole-element masking, fail-closed rejection, duplicate and reordered placeholders, and that a revision never calls the full-buffer write path.
 

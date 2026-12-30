@@ -4,11 +4,10 @@
   "type": "module",
   "description": "An OpenCode TUI plugin that tidies up the grammar and spelling in your prompt draft without sending it.",
   "files": [
-    "tui.ts",
-    "core.ts"
+    "src"
   ],
   "exports": {
-    "./tui": "./tui.ts"
+    "./tui": "./src/tui.ts"
   },
   "scripts": {
     "test": "bun test",
