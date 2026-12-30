@@ -59,9 +59,9 @@ export default Plugin.define({
           return toast(`That result came back missing something (${missing.join(", ").slice(0, 120)}), so I kept your original draft.`, "error")
 
         if (result === draft) return toast("Your prompt already reads fine, so I didn't change anything.", "info")
-        const written = input?.trim()
-          ? writeTextareaText(ta, result)
-          : writeRevisedText(ta, draft, result)
+        // Prefer the surgical write so editor atomic marks (skill/file/agent
+        // chips) survive; fall back to a full replace only if it can't be applied.
+        const written = writeRevisedText(ta, draft, result) || writeTextareaText(ta, result)
         if (!written) return toast("Couldn't put the revised text back into the prompt box.", "error")
         toast("Done. Give it a read before you hit Enter.", "success")
       } catch (e) {
