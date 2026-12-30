@@ -17,8 +17,8 @@ The plugin never submits a prompt and never sends your draft as a chat message.
 OpenCode loads plugins from your global config directory. Copy this folder there:
 
 ```sh
-git clone <your-repo-url> prompt.ai-grammar-fix
-cp -r prompt.ai-grammar-fix ~/.config/opencode/plugins/prompt-ai-grammar-fix
+git clone https://github.com/razaelmahasaputra/opencode-prompt-fix
+cp -r opencode-prompt-fix ~/.config/opencode/plugins/prompt-ai-grammar-fix
 ```
 
 Restart OpenCode, or run `/reload` in the TUI.
