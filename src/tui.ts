@@ -27,7 +27,7 @@ export default Plugin.define({
     const toast = (message: string, variant: ToastVariant = "info") =>
       context.ui.toast.show({ message, variant })
 
-    async function run(style: PromptStyle = "fix", input?: string) {
+    async function run(defaultStyle: PromptStyle = "fix", input?: string) {
       if (busy) return
       const ta = findPromptTextarea(context.renderer as unknown as RendererLike)
       if (!ta)
@@ -37,24 +37,36 @@ export default Plugin.define({
         )
 
       const textareaBefore = readTextareaText(ta)
-      // Slash commands pass their raw text as `input`; the keyboard shortcut
-      // passes nothing, so fall back to the textarea content. OpenCode may
-      // clear the box before dispatching a slash command, so `input` wins.
-      const draft = input?.trim() || textareaBefore
+      // Strip any slash command from the textarea content so only the draft remains.
+      const draftFromTextarea = textareaBefore.replace(/\/prompt(?::\w+)?\s*/gi, "").trim()
+
+      // Slash commands pass their raw text as `input`; parse style + optional draft text.
+      const raw = (input ?? "").trim()
+      const m = raw.match(/^:?([a-z]+)\s*(.*)$/i)
+      const first = m ? m[1].toLowerCase() : ""
+      const rest = m ? m[2] : raw
+      const styleList = ["fix", "revised", "technical", "humanized", "typo"] as PromptStyle[]
+      const resolvedStyle = styleList.includes(first as PromptStyle) ? (first as PromptStyle) : "fix"
+      const draftFromInput = styleList.includes(first as PromptStyle) ? rest : raw
+
+      // Prefer draft text carried by the slash command; otherwise use the textarea draft.
+      const draft = draftFromInput || draftFromTextarea
       if (!draft.trim()) return toast("Your draft is empty, so there's nothing to tidy up yet.")
       if (ATTACHMENT_RE.test(draft))
         return toast("Looks like there's a paste or attachment in there. I left your draft alone so nothing gets lost.", "error")
 
       busy = true
-      toast(`Working on your prompt (${style})...`)
+      toast(`Working on your prompt (${resolvedStyle})...`)
       try {
         const optModel = context.options.model
         const result = await revise(draft, {
           model: typeof optModel === "string" ? optModel : undefined,
-          style,
+          style: resolvedStyle,
         })
 
-        if (readTextareaText(ta) !== textareaBefore)
+        const textareaAfter = readTextareaText(ta)
+        const textareaDraft = textareaAfter.replace(/\/prompt(?::\w+)?\s*/gi, "").trim()
+        if (textareaDraft !== draftFromTextarea)
           return toast("Your draft changed while I was working, so I tossed that result.", "warning")
 
         const missing = missingTokens(draft, result)
@@ -62,10 +74,10 @@ export default Plugin.define({
           return toast(`That result came back missing something (${missing.join(", ").slice(0, 120)}), so I kept your original draft.`, "error")
 
         if (result === draft) return toast("Your prompt already reads fine, so I didn't change anything.", "info")
-        // Prefer the surgical write so editor atomic marks (skill/file/agent
-        // chips) survive; fall back to a full replace only if it can't be applied.
+        // If the draft came from slash-command input, the textarea may have been cleared;
+        // replace it wholesale. Otherwise use the surgical write to preserve chips.
         const written =
-          input?.trim() ? writeTextareaText(ta, result) : writeRevisedText(ta, draft, result)
+          draftFromInput ? writeTextareaText(ta, result) : writeRevisedText(ta, draft, result)
         if (!written) return toast("Couldn't put the revised text back into the prompt box.", "error")
         toast("Done. Give it a read before you hit Enter.", "success")
       } catch (e) {
@@ -88,7 +100,7 @@ export default Plugin.define({
       bind: false as const,
       palette: true as const,
       slash: { name: `prompt:${name}`, arguments: true as const },
-      run: (input?: string) => run(style, input),
+      run: () => run(style),
     }))
 
     commands.unshift({
@@ -98,17 +110,7 @@ export default Plugin.define({
       bind: "ctrl+alt+g",
       palette: true,
       slash: { name: "prompt", arguments: true as const },
-      run: (input?: string) => {
-        const raw = (input ?? "").trim()
-        // Support "/prompt:fix text" or "/prompt fix text" or "/prompt text"
-        const m = raw.match(/^:?([a-z]+)\s*(.*)$/i)
-        const first = m ? m[1].toLowerCase() : ""
-        const rest = m ? m[2] : raw
-        const styles = ["fix", "revised", "technical", "humanized", "typo"] as PromptStyle[]
-        const style = styles.includes(first as PromptStyle) ? (first as PromptStyle) : "fix"
-        const text = styles.includes(first as PromptStyle) ? rest : raw
-        return run(style, text)
-      },
+      run: (input?: string) => run("fix", input),
     })
 
     context.keymap.layer(() => ({
