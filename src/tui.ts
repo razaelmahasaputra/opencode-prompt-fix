@@ -7,6 +7,7 @@ import {
   readTextareaText,
   revise,
   writeRevisedText,
+  writeTextareaText,
   type RendererLike,
   type PromptStyle,
 } from "./core.ts"
@@ -35,7 +36,8 @@ export default Plugin.define({
           "error",
         )
 
-      const draft = input?.trim() || readTextareaText(ta)
+      const textareaBefore = readTextareaText(ta)
+      const draft = input?.trim() || textareaBefore
       if (!draft.trim()) return toast("Your draft is empty, so there's nothing to tidy up yet.")
       if (ATTACHMENT_RE.test(draft))
         return toast("Looks like there's a paste or attachment in there. I left your draft alone so nothing gets lost.", "error")
@@ -49,7 +51,7 @@ export default Plugin.define({
           style,
         })
 
-        if (readTextareaText(ta) !== draft)
+        if (readTextareaText(ta) !== textareaBefore)
           return toast("Your draft changed while I was working, so I tossed that result.", "warning")
 
         const missing = missingTokens(draft, result)
@@ -57,7 +59,10 @@ export default Plugin.define({
           return toast(`That result came back missing something (${missing.join(", ").slice(0, 120)}), so I kept your original draft.`, "error")
 
         if (result === draft) return toast("Your prompt already reads fine, so I didn't change anything.", "info")
-        if (!writeRevisedText(ta, draft, result)) return toast("Couldn't put the revised text back into the prompt box.", "error")
+        const written = input?.trim()
+          ? writeTextareaText(ta, result)
+          : writeRevisedText(ta, draft, result)
+        if (!written) return toast("Couldn't put the revised text back into the prompt box.", "error")
         toast("Done. Give it a read before you hit Enter.", "success")
       } catch (e) {
         toast(e instanceof Error ? e.message : String(e), "error")
