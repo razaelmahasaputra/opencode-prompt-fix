@@ -54,8 +54,7 @@ Format: `MAJOR.MINOR.PATCH` in `package.json` `"version"`.
 - **MAJOR** (x.0.0): breaking changes. Use `1.0.0` only when stable/production-ready.
 - While `0.x.x`, the API is considered unstable.
 - Every `npm publish` requires a unique, higher version than the registry.
-- Bump the version in `package.json` before publishing; commit and push.
-- Tag releases on GitHub: `git tag v<version> && git push --tags`.
+- Bump the version in `package.json` before publishing; commit, push, and always create a Git tag: `git tag v<version> && git push --tags`.
 - Current version: `0.0.9`.
 
 ## Environment variables
