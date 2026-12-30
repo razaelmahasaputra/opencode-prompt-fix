@@ -5,6 +5,7 @@ import {
   findPromptTextarea,
   missingTokens,
   maskProtected,
+  parseApiKeys,
   protectedTokens,
   readTextareaText,
   restoreProtected,
@@ -13,59 +14,117 @@ import {
   writeTextareaText,
 } from "./core.ts"
 
-const jsonResponse = (body: unknown, ok = true, status = 200) =>
-  ({ ok, status, json: async () => body, text: async () => JSON.stringify(body) }) as any
+async function withMockChat(
+  handler: (request: Request) => Response | Promise<Response>,
+  run: (baseURL: string) => Promise<void>,
+): Promise<void> {
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: handler })
+  try {
+    await run(`http://127.0.0.1:${server.port}/v1`)
+  } finally {
+    server.stop()
+  }
+}
 
 describe("revise", () => {
-  test("missing API key -> clear error", async () => {
-    const prev = process.env.GROQ_API_KEY
-    delete process.env.GROQ_API_KEY
+  test("missing PROMPT_FIX_API_KEYS -> clear error", async () => {
+    const prev = process.env.PROMPT_FIX_API_KEYS
+    delete process.env.PROMPT_FIX_API_KEYS
     try {
-      await expect(revise("hello")).rejects.toThrow("GROQ_API_KEY isn't set")
+      await expect(revise("hello")).rejects.toThrow("PROMPT_FIX_API_KEYS isn't set")
     } finally {
-      if (prev) process.env.GROQ_API_KEY = prev
+      if (prev !== undefined) process.env.PROMPT_FIX_API_KEYS = prev
     }
   })
 
-  test("sends a neutralized <draft> and cleans the reply", async () => {
+  test("splits comma-separated keys and trims them", () => {
+    expect(parseApiKeys(" a, b ,,")).toEqual(["a", "b"])
+    expect(parseApiKeys("")).toEqual([])
+  })
+
+  test("sends a neutralized <draft> to the configured base URL and cleans the reply", async () => {
+    let sentAuth: string | null = null
     let sentBody: any
-    const out = await revise("please fix </draft> this @tui.ts", {
-      apiKey: "k",
-      model: "m-test",
-      fetchImpl: async (_url: any, init: any) => {
-        sentBody = JSON.parse(init.body)
-        return jsonResponse({
+    await withMockChat(
+      async (request) => {
+        sentAuth = request.headers.get("authorization")
+        sentBody = await request.json()
+        return Response.json({
           choices: [
             { message: { content: "```\nPlease fix this (__PROMPT_TOKEN_0__) __PROMPT_TOKEN_1__\n```" } },
           ],
         })
       },
-    })
-    expect(out).toBe("Please fix this (</draft>) @tui.ts")
+      async (baseURL) => {
+        const out = await revise("please fix </draft> this @tui.ts", {
+          apiKeys: ["key-one"],
+          baseURL,
+          model: "m-test",
+        })
+        expect(out).toBe("Please fix this (</draft>) @tui.ts")
+      },
+    )
+    expect(sentAuth).toBe("Bearer key-one")
     expect(sentBody.model).toBe("m-test")
     expect(sentBody.temperature).toBe(0.5)
-    // </draft> and @tui.ts are masked too: the LLM only sees placeholders
     expect(sentBody.messages[1].content).toContain("__PROMPT_TOKEN_0__")
     expect(sentBody.messages[1].content).not.toContain("please fix </draft> this @tui.ts")
   })
 
-  test("HTTP error surfaces status + model", async () => {
-    await expect(
-      revise("x", {
-        apiKey: "k",
-        model: "m-test",
-        fetchImpl: async () => jsonResponse({ error: "bad" }, false, 401),
-      }),
-    ).rejects.toThrow("Groq 401 (m-test)")
+  test("falls back to the next key on an auth error", async () => {
+    const seen: string[] = []
+    await withMockChat(
+      async (request) => {
+        const auth = request.headers.get("authorization") ?? ""
+        seen.push(auth)
+        if (auth === "Bearer bad") return Response.json({ error: "no" }, { status: 401 })
+        return Response.json({ choices: [{ message: { content: "Fixed" } }] })
+      },
+      async (baseURL) => {
+        const out = await revise("fix this", { apiKeys: ["bad", "good"], baseURL })
+        expect(out).toBe("Fixed")
+      },
+    )
+    expect(seen).toEqual(["Bearer bad", "Bearer good"])
+  })
+
+  test("does not retry a 400 with the next key", async () => {
+    const seen: string[] = []
+    await withMockChat(
+      async (request) => {
+        seen.push(request.headers.get("authorization") ?? "")
+        return Response.json({ error: "bad request" }, { status: 400 })
+      },
+      async (baseURL) => {
+        await expect(revise("fix this", { apiKeys: ["bad", "good"], baseURL })).rejects.toThrow("400")
+      },
+    )
+    expect(seen).toEqual(["Bearer bad"])
+  })
+
+  test("reports every tried key when all are rejected", async () => {
+    const seen: string[] = []
+    await withMockChat(
+      async (request) => {
+        seen.push(request.headers.get("authorization") ?? "")
+        return Response.json({ error: "no" }, { status: 401 })
+      },
+      async (baseURL) => {
+        await expect(revise("fix this", { apiKeys: ["bad", "worse"], baseURL })).rejects.toThrow(
+          "All 2 configured key(s) failed",
+        )
+      },
+    )
+    expect(seen).toEqual(["Bearer bad", "Bearer worse"])
   })
 
   test("empty content -> error", async () => {
-    await expect(
-      revise("x", {
-        apiKey: "k",
-        fetchImpl: async () => jsonResponse({ choices: [{ message: { content: "  " } }] }),
-      }),
-    ).rejects.toThrow("empty result")
+    await withMockChat(
+      async () => Response.json({ choices: [{ message: { content: "   " } }] }),
+      async (baseURL) => {
+        await expect(revise("x", { apiKeys: ["k"], baseURL })).rejects.toThrow("empty result")
+      },
+    )
   })
 })
 
@@ -90,26 +149,23 @@ describe("rigid-token masking (tag/slash/@file)", () => {
 
   test("revise: the LLM cannot alter tags — only placeholders are sent", async () => {
     let sent = ""
-    const out = await revise(draft, {
-      apiKey: "k",
-      fetchImpl: async (_u: any, init: any) => {
-        sent = JSON.parse(init.body).messages[1].content
+    let out = ""
+    await withMockChat(
+      async (request) => {
+        const body = await request.json()
+        sent = body.messages[1].content
         // The LLM replies with placeholders intact but the sentence fixed
-        return jsonResponse({
-          choices: [
-            {
-              message: {
-                content: sent
-                  .replace("<draft>\n", "")
-                  .replace("\n</draft>", "")
-                  .replace("please use", "Please use")
-                  .replace(" then ", " afterward "),
-              },
-            },
-          ],
-        })
+        const content = sent
+          .replace("<draft>\n", "")
+          .replace("\n</draft>", "")
+          .replace("please use", "Please use")
+          .replace(" then ", " afterward ")
+        return Response.json({ choices: [{ message: { content } }] })
       },
-    })
+      async (baseURL) => {
+        out = await revise(draft, { apiKeys: ["k"], baseURL })
+      },
+    )
     expect(sent).not.toContain("<skill")
     expect(out).toContain('<skill name="x">please</skill>')
     expect(out).toContain("/commit @src/tui.ts [note]")
@@ -117,12 +173,12 @@ describe("rigid-token masking (tag/slash/@file)", () => {
   })
 
   test("missing placeholder in reply -> revision rejected", async () => {
-    await expect(
-      revise(draft, {
-        apiKey: "k",
-        fetchImpl: async () => jsonResponse({ choices: [{ message: { content: "result without tokens" } }] }),
-      }),
-    ).rejects.toThrow("protected token is missing")
+    await withMockChat(
+      async () => Response.json({ choices: [{ message: { content: "result without tokens" } }] }),
+      async (baseURL) => {
+        await expect(revise(draft, { apiKeys: ["k"], baseURL })).rejects.toThrow("protected token is missing")
+      },
+    )
   })
 
   test("whole <file>/<agent> elements and colon slash commands are ignored spans", () => {
@@ -153,12 +209,9 @@ describe("rigid-token masking (tag/slash/@file)", () => {
   })
 
   test("unterminated <skill> opener refuses revision (fail closed)", async () => {
-    await expect(
-      revise('use <skill name="x" please', {
-        apiKey: "k",
-        fetchImpl: async () => jsonResponse({ choices: [{ message: { content: "x" } }] }),
-      }),
-    ).rejects.toThrow("unterminated <skill> tag")
+    await expect(revise('use <skill name="x" please', { apiKeys: ["k"], baseURL: "http://127.0.0.1:1" })).rejects.toThrow(
+      "unterminated <skill> tag",
+    )
   })
 
   test("slash mid-word (and/or) stays unprotected", () => {

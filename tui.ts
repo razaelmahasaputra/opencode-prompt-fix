@@ -35,7 +35,7 @@ export default Plugin.define({
       busy = true
       toast("Tidying up your prompt...")
       try {
-        const optModel = context.options.model ?? context.options.groqModel
+        const optModel = context.options.model
         const result = await revise(draft, {
           model: typeof optModel === "string" ? optModel : undefined,
         })
