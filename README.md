@@ -7,7 +7,7 @@ The plugin never submits a prompt and never sends your draft as a chat message.
 ## Requirements
 
 - OpenCode 2.x with the TUI
-- A Groq API key
+- At least one API key for an OpenAI-compatible provider (Groq by default)
 - Bun or Node for running the tests locally
 
 ## Install
@@ -19,9 +19,11 @@ OpenCode loads plugins from your global config directory. Copy this folder there
 ```sh
 git clone https://github.com/razaelmahasaputra/opencode-prompt-fix
 cp -r opencode-prompt-fix ~/.config/opencode/plugins/prompt-ai-grammar-fix
+cd ~/.config/opencode/plugins/prompt-ai-grammar-fix
+bun install
 ```
 
-Restart OpenCode, or run `/reload` in the TUI.
+Restart OpenCode, or run `/reload` in the TUI. The plugin depends on the `openai` package; the local copy needs its own `node_modules`, which the `bun install` above provides. Published installs get it automatically.
 
 The plugin id is `prompt.ai-grammar-fix`. The key binding is `Ctrl+Alt+G`.
 
@@ -46,19 +48,25 @@ The plugin runs from TypeScript sources, so there is no build step.
 
 ## Configure
 
-Set your Groq key in the environment that launches OpenCode. Add it to `~/.bashrc` (or your shell's startup file) and restart OpenCode:
+Set your API key(s) in the environment that launches OpenCode. Add them to `~/.bashrc` (or your shell's startup file) and restart OpenCode. Separate multiple keys with commas; the plugin tries them in order and moves to the next one when a key is rejected for auth, quota, rate limit, timeout, or server errors.
 
 ```sh
-export GROQ_API_KEY="gsk_your_key_here"
+export PROMPT_FIX_API_KEYS="gsk_first_key,gsk_second_key"
 ```
 
-Optional model override:
+The default base URL is Groq's OpenAI-compatible endpoint. To use another provider that speaks the OpenAI API, set its base URL:
 
 ```sh
-export GROQ_MODEL="openai/gpt-oss-20b"
+export PROMPT_FIX_BASE_URL="https://api.example.com/v1"
 ```
 
-If the key is missing, the plugin shows an error and leaves your draft untouched.
+Optional model override (defaults to `openai/gpt-oss-20b` on Groq):
+
+```sh
+export PROMPT_FIX_MODEL="openai/gpt-oss-20b"
+```
+
+If no key is configured, the plugin shows an error and leaves your draft untouched. A request-level error such as a malformed model or an invalid parameter stops immediately instead of trying every key; authentication and rate-limit failures do try the next key.
 
 Change the key binding in `~/.config/opencode/cli.json`:
 
