@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   ATTACHMENT_RE,
   cleanOutput,
+  extractPromptContent,
   findPromptTextarea,
   missingTokens,
   maskProtected,
@@ -126,6 +127,71 @@ describe("revise", () => {
       },
     )
   })
+
+  test("uses injected generate function instead of OpenAI SDK when provided", async () => {
+    let receivedPrompt: string | null = null
+    let receivedModel: { providerID: string; id: string } | undefined = null
+    const out = await revise("please fix @tui.ts", {
+      generate: async (prompt, model) => {
+        receivedPrompt = prompt
+        receivedModel = model
+        return "Fixed it up (__PROMPT_TOKEN_0__)"
+      },
+      model: "big-pickle",
+    })
+    expect(out).toBe("Fixed it up (@tui.ts)")
+    expect(receivedPrompt).toContain("__PROMPT_TOKEN_0__")
+    expect(receivedPrompt).not.toContain("@tui.ts")
+    expect(receivedModel).toEqual({ providerID: "opencode", id: "big-pickle" })
+  })
+
+  test("generate path with no model uses undefined model ref", async () => {
+    let receivedModel: { providerID: string; id: string } | undefined = null
+    const out = await revise("hello world", {
+      generate: async (_prompt, model) => {
+        receivedModel = model
+        return "revised"
+      },
+    })
+    expect(out).toBe("revised")
+    expect(receivedModel).toBeUndefined()
+  })
+
+  test("generate path rejects empty result", async () => {
+    await expect(
+      revise("hello", {
+        generate: async () => "   ",
+      }),
+    ).rejects.toThrow("empty result")
+  })
+
+  test("generate path embeds system instructions in the prompt", async () => {
+    let receivedPrompt: string | null = null
+    await revise("please fix this", {
+      generate: async (prompt) => {
+        receivedPrompt = prompt
+        return "<prompt>Fixed.</prompt>"
+      },
+      style: "fix",
+      model: "big-pickle",
+    })
+    expect(receivedPrompt).toContain("language editor")
+    expect(receivedPrompt).toContain("<draft>")
+    expect(receivedPrompt).toContain("please fix this")
+    expect(receivedPrompt).toContain("<prompt>")
+  })
+
+  test("generate path recovers when model repeats a protected token", async () => {
+    // draft contains <prompt> which gets masked as __PROMPT_TOKEN_0__
+    // model repeats the placeholder inside a single <prompt> block
+    const out = await revise("Write a <prompt> for me", {
+      generate: async (_prompt, _model) =>
+        "<prompt>__PROMPT_TOKEN_0__ and again __PROMPT_TOKEN_0__</prompt>",
+      model: "big-pickle",
+    })
+    // dedupe keeps first occurrence, restores to "<prompt>"
+    expect(out).toBe("<prompt> and again ")
+  })
 })
 
 describe("rigid-token masking (tag/slash/@file)", () => {
@@ -237,6 +303,41 @@ describe("cleanOutput & protected tokens", () => {
   test("detects attachments", () => {
     expect(ATTACHMENT_RE.test("hello [Image 1]")).toBe(true)
     expect(ATTACHMENT_RE.test("plain hello")).toBe(false)
+  })
+})
+
+describe("extractPromptContent", () => {
+  test("extracts content between <prompt> tags", () => {
+    expect(extractPromptContent("<prompt>Hello world</prompt>")).toBe("Hello world")
+    expect(extractPromptContent("<prompt>  Fixed text  </prompt>")).toBe("Fixed text")
+  })
+
+  test("handles multiline content inside tags", () => {
+    const input = "<prompt>\nLine one\nLine two\n</prompt>"
+    expect(extractPromptContent(input)).toBe("Line one\nLine two")
+  })
+
+  test("falls back to cleanOutput when no tags present", () => {
+    expect(extractPromptContent("<draft>hi</draft>")).toBe("hi")
+    expect(extractPromptContent("```text\nhi\n```")).toBe("hi")
+  })
+
+  test("ignores conversational text around tags", () => {
+    const input = "Here is the revised version:\n\n<prompt>Please fix this</prompt>\n\nHope that helps!"
+    expect(extractPromptContent(input)).toBe("Please fix this")
+  })
+
+  test("handles tags with attributes", () => {
+    expect(extractPromptContent('<prompt version="1">Revised text</prompt>')).toBe("Revised text")
+  })
+
+  test("picks the largest block when multiple <prompt> tags present", () => {
+    const input = "Short: <prompt>hi</prompt> Long: <prompt>This is the actual revision with more content</prompt>"
+    expect(extractPromptContent(input)).toBe("This is the actual revision with more content")
+  })
+
+  test("returns empty string for empty <prompt> block", () => {
+    expect(extractPromptContent("<prompt></prompt>")).toBe("")
   })
 })
 

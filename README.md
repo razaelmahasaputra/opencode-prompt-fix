@@ -8,10 +8,13 @@ The plugin never submits a prompt and never sends your draft as a chat message.
 
 ![Demo](demo.gif)
 
+> ⭐ If you like this plugin, please [star the repo](https://github.com/razaelmahasaputra/opencode-prompt-fix) — it helps others discover it.
+
 ## Requirements
 
 - OpenCode 2.x with the TUI
-- At least one API key for an OpenAI-compatible provider (Groq by default)
+- **Optional**: API key for an OpenAI-compatible provider (Groq by default)
+  - Not needed if you enable OpenCode built-in models (default since v0.0.10)
 - Bun or Node for running the tests locally
 
 ## Install
@@ -63,29 +66,51 @@ The plugin runs from TypeScript sources, so there is no build step.
 
 ## Configure
 
-Set your API key(s) in the environment that launches OpenCode. Add them to `~/.bashrc` (or your shell's startup file) and restart OpenCode. Separate multiple keys with commas; the plugin tries them in order and moves to the next one when a key is rejected for auth, quota, rate limit, timeout, or server errors.
+The plugin can work in two modes:
+
+### 1. OpenCode built-in models (default, no API key needed)
+
+Set `useOpencodeBuiltin: true` in the plugin config. The plugin will use OpenCode's stateless generation API with any model available in your OpenCode instance (Go/Zen free models, or any provider you've configured like NVIDIA, Anthropic, OpenAI, Google, etc.).
+
+Create `~/.config/opencode/prompt-ai-grammar-fix.json`:
+
+```json
+{
+  "useOpencodeBuiltin": true,
+  "model": "big-pickle"
+}
+```
+
+**Model options** (any model known to your OpenCode):
+- OpenCode Zen (free): `"big-pickle"`, `"nemotron-3.5-lightning-free"`, `"mimo-v2.6-flash-free"`
+- NVIDIA: `"nvidia/nemotron-3-ultra"`
+- Anthropic: `"anthropic/claude-opus-4"`, `"anthropic/claude-sonnet-4"`
+- OpenAI: `"openai/gpt-4o"`, `"openai/o1-pro"`
+- Google: `"google/gemini-2.5-pro"`
+- GitHub Copilot: `"githubCopilot/gpt-4o"`
+
+### 2. External OpenAI-compatible API (Groq by default)
+
+If you prefer to use an external provider directly, set `useOpencodeBuiltin: false` (or omit it) and configure environment variables in your shell startup file (`~/.bashrc` or `~/.zshrc`):
 
 ```sh
 export PROMPT_FIX_API_KEYS="gsk_first_key,gsk_second_key"
-```
-
-The default base URL is Groq's OpenAI-compatible endpoint. To use another provider that speaks the OpenAI API, set its base URL:
-
-```sh
-export PROMPT_FIX_BASE_URL="https://api.example.com/v1"
-```
-
-Optional model override (defaults to `openai/gpt-oss-20b` on Groq):
-
-```sh
+export PROMPT_FIX_BASE_URL="https://api.groq.com/openai/v1"
 export PROMPT_FIX_MODEL="openai/gpt-oss-20b"
 ```
 
-If no key is configured, the plugin shows an error and leaves your draft untouched. A request-level error such as a malformed model or an invalid parameter stops immediately instead of trying every key; authentication and rate-limit failures do try the next key.
+Separate multiple keys with commas; the plugin tries them in order and moves to the next one on auth, quota, rate limit, timeout, or server errors. A request-level error (malformed model, invalid parameter) stops immediately instead of trying every key.
+
+If no key is configured and `useOpencodeBuiltin` is false, the plugin shows an error and leaves your draft untouched.
 
 ## Privacy and data
 
-The plugin sends your prompt draft to the configured AI provider (Groq by default, or any OpenAI-compatible endpoint you set) for revision. Because the draft leaves your machine, **do not include sensitive information** (secrets, credentials, personal data, proprietary code, or anything you would not paste into a chat with that provider) in a prompt you run through this plugin. Review the provider's data retention and privacy policy before using it on confidential material.
+The plugin sends your prompt draft to the configured AI provider for revision. 
+
+- **OpenCode built-in mode (default)**: the draft goes to OpenCode's local generation API using your chosen model. Data handling depends on the model provider (e.g., OpenCode Zen models run on OpenCode's infrastructure; NVIDIA/Anthropic/OpenAI models use their respective APIs via your OpenCode config).
+- **External API mode**: the draft goes to the configured OpenAI-compatible endpoint (Groq by default, or any you set).
+
+**Do not include sensitive information** (secrets, credentials, personal data, proprietary code, or anything you would not paste into a chat with that provider) in a prompt you run through this plugin. Review the provider's data retention and privacy policy before using it on confidential material.
 
 Change the key binding in `~/.config/opencode/cli.json`:
 
@@ -132,7 +157,8 @@ Run the tests before changing the masking rules. The tests cover whole-element m
 ## Troubleshooting
 
 - **"Couldn't find the prompt box"**: focus the prompt itself, not a dialog or the command palette, then try again.
-- **A Groq error appears**: the message includes the HTTP status and model. Check the key, its quota, and that `GROQ_MODEL` exists on your Groq account.
+- **A Groq error appears**: the message includes the HTTP status and model. Check the key, its quota, and that the model exists on your Groq account.
+- **OpenCode built-in model error**: check that the model name in `~/.config/opencode/prompt-ai-grammar-fix.json` matches a model available in your OpenCode instance. Run `/model list` in OpenCode to see available models.
 - **The binding does nothing**: confirm the command id in `cli.json` is `prompt.ai-grammar-fix`, and that the JSON is valid.
 - **The result is rejected for missing tokens**: the draft contained a span the plugin could not map. The original draft stays intact, so nothing is lost.
 
@@ -146,4 +172,8 @@ rm -rf ~/.config/opencode/plugins/prompt-ai-grammar-fix
 
 ## License
 
-No license file is included yet. Add one before publishing if you want the terms to be explicit.
+Licensed under [Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)](https://creativecommons.org/licenses/by-nc/4.0/).
+
+- Personal and recreational use is allowed, provided you give credit to the author.
+- Recreational use without credit is not permitted.
+- Commercial use is not permitted.

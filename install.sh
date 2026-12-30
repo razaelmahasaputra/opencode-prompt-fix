@@ -34,7 +34,7 @@ ok()   { printf "  ${GREEN}✔${RESET} %s\n" "$*"; }
 warn() { printf "  ${YELLOW}!${RESET} %s\n" "$*"; }
 fail() { printf "  ${RED}✖${RESET} %s\n" "$*" >&2; }
 
-TOTAL=6
+TOTAL=7
 box "opencode-prompt-fix :: installer"
 
 # ---------- dependency checks ----------
@@ -124,13 +124,30 @@ else
   warn "Env block already present in $RC_FILE; left untouched."
 fi
 
+# ---------- plugin config (OpenCode built-in models) ----------
+step 5.5 "$TOTAL" "Creating plugin config for OpenCode built-in models"
+PLUGIN_CONFIG_DIR="$HOME/.config/opencode"
+PLUGIN_CONFIG_FILE="$PLUGIN_CONFIG_DIR/prompt-ai-grammar-fix.json"
+mkdir -p "$PLUGIN_CONFIG_DIR"
+if [ ! -f "$PLUGIN_CONFIG_FILE" ]; then
+  cat > "$PLUGIN_CONFIG_FILE" <<'EOF'
+{
+  "useOpencodeBuiltin": true,
+  "model": "big-pickle"
+}
+EOF
+  ok "Plugin config created: $PLUGIN_CONFIG_FILE"
+else
+  warn "Plugin config already exists at $PLUGIN_CONFIG_FILE; left untouched."
+fi
+
 # ---------- finish ----------
-step 6 "$TOTAL" "Finishing up"
+step 7 "$TOTAL" "Finishing up"
 box "Almost done"
-printf "  ${BOLD}1.${RESET} Open ${YELLOW}%s${RESET} and replace ${YELLOW}YOUR_API_KEY_HERE${RESET} with your real key.\n" "$RC_FILE"
+printf "  ${BOLD}1.${RESET} Open ${YELLOW}%s${RESET} and replace ${YELLOW}YOUR_API_KEY_HERE${RESET} with your real key (only needed if you disable useOpencodeBuiltin).\n" "$RC_FILE"
 printf "  ${BOLD}2.${RESET} Run: ${CYAN}source %s${RESET}\n" "$RC_FILE"
 printf "  ${BOLD}3.${RESET} In OpenCode TUI, run: ${CYAN}/reload${RESET}\n"
 printf "  ${BOLD}4.${RESET} Type a draft, press ${CYAN}Ctrl+Alt+G${RESET}, review, then Enter.\n"
-printf "\n  ${DIM}Env keys are never committed to the repository.${RESET}\n\n"
+printf "\n  ${DIM}Uses OpenCode built-in models by default (no API key needed). Edit %s to change model or disable.${RESET}\n\n" "$PLUGIN_CONFIG_FILE"
 ok "Installed to $PLUGIN_DIR"
 printf "\n${GREEN}${BOLD}Done.${RESET}\n"

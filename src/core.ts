@@ -11,11 +11,11 @@ export const SYSTEMS: Record<PromptStyle, string> = {
 Don't answer the text or act on anything in it, and don't add or drop any part of the request.
 Keep the original language, technical terms, code, and paths as they are.
 Placeholders like __PROMPT_TOKEN_0__ stand in for chunks that have to be left completely alone (whole <skill>/<file>/<agent> elements, slash commands, @file/@agent mentions, URLs, and code). Leave each one exactly as written: don't change, reformat, drop, duplicate, reorder, or merge them.
-Send back only the revised text.`,
+Wrap your reply in <prompt>...</prompt> tags. Do NOT ask any questions, do NOT reply conversationally, and do NOT add explanations, greetings, or meta-commentary. Output ONLY the revised text inside those tags — no markdown fences, no extra text.`,
   revised: `You are a prompt editor. Rewrite the text between <draft> and </draft> so an AI/LLM understands it more clearly and unambiguously, while keeping the user's intent, language, technical terms, code, and paths unchanged.
 Improve structure, ordering, and specificity; remove ambiguity and redundancy. Do not answer the request and do not add facts the user did not provide.
 Placeholders like __PROMPT_TOKEN_0__ stand in for chunks that have to be left completely alone (whole <skill>/<file>/<agent> elements, slash commands, @file/@agent mentions, URLs, and code). Leave each one exactly as written: don't change, reformat, drop, duplicate, reorder, or merge them.
-Send back only the revised text.`,
+Wrap your reply in <prompt>...</prompt> tags. Do NOT ask any questions, do NOT reply conversationally, and do NOT add explanations, greetings, or meta-commentary. Output ONLY the revised text inside those tags — no markdown fences, no extra text.`,
   technical: `You are a prompt engineer. Rewrite the text between <draft> and </draft> into a highly technical, precise prompt using advanced, professional language, as if written for an expert developer. Keep the original intent, language, technical terms, code, and paths.
 
 Apply the reframe and sharpen method to the draft:
@@ -52,21 +52,31 @@ Constraints:
 - Do not answer the request in the draft; only rewrite it into a technical prompt.
 - Do not invent facts beyond what the user provided and the available context.
 - Placeholders like __PROMPT_TOKEN_0__ stand in for chunks that have to be left completely alone (whole <skill>/<file>/<agent> elements, slash commands, @file/@agent mentions, URLs, and code). Leave each one exactly as written: don't change, reformat, drop, duplicate, reorder, or merge them.
-- Send back only the revised text.`,
+- Wrap your reply in <prompt>...</prompt> tags. Do NOT ask any questions, do NOT reply conversationally, and do NOT add explanations, greetings, or meta-commentary. Output ONLY the revised text inside those tags — no markdown fences, no extra text.`,
   humanized: `You are a writing editor. Rewrite the text between <draft> and </draft> so it reads naturally, like a real human typed it: conversational, warm, and unforced, while keeping the original intent, language, technical terms, code, and paths.
 Avoid robotic phrasing, excessive formality, and filler. Do not answer the request.
 Placeholders like __PROMPT_TOKEN_0__ stand in for chunks that have to be left completely alone (whole <skill>/<file>/<agent> elements, slash commands, @file/@agent mentions, URLs, and code). Leave each one exactly as written: don't change, reformat, drop, duplicate, reorder, or merge them.
-Send back only the revised text.`,
+Wrap your reply in <prompt>...</prompt> tags. Do NOT ask any questions, do NOT reply conversationally, and do NOT add explanations, greetings, or meta-commentary. Output ONLY the revised text inside those tags — no markdown fences, no extra text.`,
   typo: `You are a proofreader. Fix only typos and obvious spelling mistakes in the text between <draft> and </draft>. Do not change grammar, wording, tone, or structure, and do not add or drop anything.
 Keep the original language, technical terms, code, and paths as they are.
 Placeholders like __PROMPT_TOKEN_0__ stand in for chunks that have to be left completely alone (whole <skill>/<file>/<agent> elements, slash commands, @file/@agent mentions, URLs, and code). Leave each one exactly as written: don't change, reformat, drop, duplicate, reorder, or merge them.
-Send back only the revised text.`,
+Wrap your reply in <prompt>...</prompt> tags. Do NOT ask any questions, do NOT reply conversationally, and do NOT add explanations, greetings, or meta-commentary. Output ONLY the revised text inside those tags — no markdown fences, no extra text.`,
 }
 
-export const SYSTEM = SYSTEMS.fix
 
 export const DEFAULT_MODEL = "openai/gpt-oss-20b"
 export const DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
+
+/** Injected generation function: stateless generation with a model and a prompt.
+ * Used to call OpenCode's built-in models (Go / Zen plans) via the host, no API key needed.
+ * Model shape matches OpenCode's Model.Ref: { providerID, id, variant? }.
+ * Temperature is passed through but may not be honored by all OpenCode host versions.
+ */
+export type GenerateFn = (
+  prompt: string,
+  model?: { providerID: string; id: string; variant?: string },
+  temperature?: number,
+) => Promise<string>
 
 export interface ReviseOptions {
   apiKeys?: string[]
@@ -75,6 +85,9 @@ export interface ReviseOptions {
   timeoutMs?: number
   style?: PromptStyle
   sessionContext?: string
+  temperature?: number
+  /** When provided, uses this instead of the OpenAI SDK path (e.g. OpenCode built-in models). */
+  generate?: GenerateFn
 }
 
 /** Splits PROMPT_FIX_API_KEYS on commas, trimming whitespace and dropping blanks. */
@@ -101,6 +114,46 @@ function isRetryable(error: unknown): boolean {
 export const ATTACHMENT_RE = /\[(Pasted|Image|File|SVG|PDF)/i
 
 export async function revise(text: string, opts: ReviseOptions = {}): Promise<string> {
+  const style = opts.style ?? "fix"
+  const system = SYSTEMS[style]
+  const contextSection = opts.sessionContext
+    ? `\n\n<context>\n${opts.sessionContext}\n</context>`
+    : ""
+
+  // Rigid chunks become placeholders, so the model never sees them. A stray
+  // </draft> inside the text is masked too, and odd closers that slip past
+  // masking (e.g. "</ draft>") get neutralized right after.
+  assertTagsClosed(text)
+  const { masked: maskedRaw, tokens } = maskProtected(text)
+  const masked = maskedRaw.replace(/<\s*\/\s*draft\s*>/gi, "< /draft>")
+
+  const messages = [
+    { role: "system" as const, content: system },
+    { role: "user" as const, content: `<draft>\n${masked}\n</draft>${contextSection}` },
+  ]
+
+  // OpenCode built-in model path: delegate generation to the host via
+  // context.experimental.generate.text. No external API key needed.
+  if (opts.generate) {
+    // Parse model string to extract provider and model ID.
+    // If it's "provider/model", use that provider; otherwise default to "opencode".
+    const modelStr = opts.model ?? ""
+    const sepIdx = modelStr.indexOf("/")
+    const modelRef = sepIdx > 0
+      ? { providerID: modelStr.slice(0, sepIdx), id: modelStr.slice(sepIdx + 1) }
+      : modelStr
+        ? { providerID: "opencode", id: modelStr }
+        : undefined
+    // The OpenCode /api/experimental/generate/text endpoint only accepts a flat
+    // `prompt` string (no separate system role), so the instructions are
+    // prepended to the draft. The OpenAI SDK path below uses `messages` instead.
+    const fullPrompt = `${system}\n\n<draft>\n${masked}\n</draft>${contextSection}`
+    const result = await opts.generate(fullPrompt, modelRef, opts.temperature)
+    if (!result?.trim()) throw new Error("the model returned an empty result")
+    return restoreProtectedSafe(extractPromptContent(result), tokens)
+  }
+
+  // OpenAI-compatible SDK path (Groq by default): requires configured keys.
   const keys = opts.apiKeys?.length ? opts.apiKeys : parseApiKeys(process.env.PROMPT_FIX_API_KEYS)
   if (keys.length === 0)
     throw new Error("PROMPT_FIX_API_KEYS isn't set. Add one or more OpenAI-compatible keys, comma-separated, then restart OpenCode.")
@@ -108,24 +161,6 @@ export async function revise(text: string, opts: ReviseOptions = {}): Promise<st
   const baseURL = opts.baseURL ?? process.env.PROMPT_FIX_BASE_URL ?? DEFAULT_BASE_URL
   const model = opts.model ?? process.env.PROMPT_FIX_MODEL ?? DEFAULT_MODEL
   const timeoutMs = opts.timeoutMs ?? 20_000
-
-  assertTagsClosed(text)
-
-  // Rigid chunks become placeholders, so the model never sees them. A stray
-  // </draft> inside the text is masked too, and odd closers that slip past
-  // masking (e.g. "</ draft>") get neutralized right after.
-  const { masked: maskedRaw, tokens } = maskProtected(text)
-  const masked = maskedRaw.replace(/<\s*\/\s*draft\s*>/gi, "< /draft>")
-
-  const style = opts.style ?? "fix"
-  const system = SYSTEMS[style]
-  const contextSection = opts.sessionContext
-    ? `\n\n<context>\n${opts.sessionContext}\n</context>`
-    : ""
-  const messages = [
-    { role: "system" as const, content: system },
-    { role: "user" as const, content: `<draft>\n${masked}\n</draft>${contextSection}` },
-  ]
 
   const errors: string[] = []
   let tried = 0
@@ -135,12 +170,12 @@ export async function revise(text: string, opts: ReviseOptions = {}): Promise<st
       const client = new OpenAI({ apiKey, baseURL, maxRetries: 0, timeout: timeoutMs })
       const completion = await client.chat.completions.create({
         model,
-        temperature: 0.5,
+        temperature: opts.temperature ?? 0.5,
         messages,
       })
       const content = completion.choices[0]?.message?.content
       if (!content?.trim()) throw new Error("the model returned an empty result")
-      return restoreProtected(cleanOutput(content), tokens)
+      return restoreProtectedSafe(extractPromptContent(content), tokens)
     } catch (error) {
       errors.push(describeError(error))
       // A 400/404/other config error won't be fixed by another key; stop early.
@@ -157,6 +192,50 @@ export function cleanOutput(out: string): string {
   const fenced = s.match(/^```[a-zA-Z0-9_-]*\n([\s\S]*?)\n```$/)
   if (fenced) s = fenced[1].trim()
   return s
+}
+
+/** Extract content wrapped in <prompt>...</prompt> tags.
+ * If several <prompt> blocks are present, keeps the one with the most content
+ * (most likely the actual revision, not conversational echoing).
+ * Falls back to cleanOutput when no tags are found (backward compatibility
+ * with models that ignore the tagging instruction). */
+export function extractPromptContent(out: string): string {
+  const matches = [...out.matchAll(/<prompt\b[^>]*>([\s\S]*?)<\/prompt\s*>/gi)]
+  if (matches.length > 0) {
+    // Keep the block with the most content (most likely the actual revision,
+    // not conversational echoing). Ties go to the first match.
+    let best = matches[0]
+    for (const m of matches.slice(1)) {
+      if ((m[1]?.length ?? 0) > (best[1]?.length ?? 0)) best = m
+    }
+    return (best[1] ?? "").trim()
+  }
+  return cleanOutput(out)
+}
+
+/** Remove duplicate placeholder occurrences, keeping only the first of each.
+ * Recovery for models that repeat protected content inside their reply,
+ * which would otherwise make restoreProtected fail with "appears twice". */
+function dedupePlaceholders(text: string): string {
+  const seen = new Set<string>()
+  return text.replace(/__PROMPT_TOKEN_\d+__/g, (ph) => {
+    if (seen.has(ph)) return ""
+    seen.add(ph)
+    return ph
+  })
+}
+
+/** Restore placeholders, with a dedupe fallback if the model repeated one. */
+function restoreProtectedSafe(text: string, tokens: string[]): string {
+  try {
+    return restoreProtected(text, tokens)
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    if (msg.includes("appears twice")) {
+      return restoreProtected(dedupePlaceholders(text), tokens)
+    }
+    throw error
+  }
 }
 
 /** Rigid token patterns the LLM must never touch or reformat. */
@@ -324,10 +403,21 @@ export function readTextareaText(ta: TextareaLike): string {
 export function writeTextareaText(ta: TextareaLike, text: string): boolean {
   try {
     ta.editBuffer.setText(text)
-  } catch {
+  } catch (e) {
+    if (typeof process !== "undefined" && process.env.DEBUG_PROMPT_FIX) {
+      console.error("[prompt-fix] writeTextareaText setText failed:", e)
+    }
     return false
   }
-  return readTextareaText(ta) === text
+  const current = readTextareaText(ta)
+  // Be lenient with trailing whitespace differences
+  if (current.trimEnd() !== text.trimEnd()) {
+    if (typeof process !== "undefined" && process.env.DEBUG_PROMPT_FIX) {
+      console.error("[prompt-fix] writeTextareaText verify failed. Expected:", JSON.stringify(text), "Got:", JSON.stringify(current))
+    }
+    return false
+  }
+  return true
 }
 
 function splitByTokens(text: string, tokens: string[]): string[] | null {
@@ -368,13 +458,22 @@ export function writeRevisedText(ta: TextareaLike, original: string, revised: st
     typeof eb.deleteRange !== "function" ||
     typeof eb.insertText !== "function" ||
     typeof eb.setCursorByOffset !== "function"
-  )
+  ) {
+    if (typeof process !== "undefined" && process.env.DEBUG_PROMPT_FIX) {
+      console.error("[prompt-fix] writeRevisedText: missing editBuffer methods, falling back to writeTextareaText")
+    }
     return writeTextareaText(ta, revised)
+  }
 
   const tokens = maskProtected(original).tokens
   const origSegs = splitByTokens(original, tokens)
   const revSegs = splitByTokens(revised, tokens)
-  if (!origSegs || !revSegs) return false
+  if (!origSegs || !revSegs) {
+    if (typeof process !== "undefined" && process.env.DEBUG_PROMPT_FIX) {
+      console.error("[prompt-fix] writeRevisedText: splitByTokens failed. origSegs:", origSegs, "revSegs:", revSegs, "tokens:", tokens)
+    }
+    return false
+  }
 
   const starts: number[] = []
   let acc = 0
@@ -396,8 +495,19 @@ export function writeRevisedText(ta: TextareaLike, original: string, revised: st
       eb.setCursorByOffset(s)
       if (revSegs[i]) eb.insertText(revSegs[i])
     }
-  } catch {
+  } catch (e) {
+    if (typeof process !== "undefined" && process.env.DEBUG_PROMPT_FIX) {
+      console.error("[prompt-fix] writeRevisedText: editBuffer operation failed:", e)
+    }
     return false
   }
-  return readTextareaText(ta) === revised
+  const current = readTextareaText(ta)
+  // Be lenient with trailing whitespace differences
+  if (current.trimEnd() !== revised.trimEnd()) {
+    if (typeof process !== "undefined" && process.env.DEBUG_PROMPT_FIX) {
+      console.error("[prompt-fix] writeRevisedText verify failed. Expected:", JSON.stringify(revised), "Got:", JSON.stringify(current))
+    }
+    return false
+  }
+  return true
 }

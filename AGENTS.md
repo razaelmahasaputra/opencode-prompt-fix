@@ -64,6 +64,15 @@ Format: `MAJOR.MINOR.PATCH` in `package.json` `"version"`.
 - `PROMPT_FIX_MODEL` — model id (default `openai/gpt-oss-20b`).
 - Never commit real keys; use placeholder `YOUR_API_KEY_HERE` in scripts.
 
+## Applying changes without restarting Termux
+
+The live plugin runs from `~/.config/opencode/plugins/prompt-ai-grammar-fix/` (OpenCode v2 loads it in place; there is no package cache). The repo `/data/data/com.termux/files/home/opencode-prompt-fix` is the dev/test copy and is kept in sync with the live plugin by copying source/docs over.
+
+- **Config changes apply instantly** — no reload/restart needed. The plugin re-reads `~/.config/opencode/prompt.ai-grammar-fix.json` on every run (`run()` in `src/tui.ts` calls `loadPluginOptions()` fresh), so just press `Ctrl+Alt+G` again.
+- **Code changes** apply with the built-in `/reload` (OpenCode v2 hot-reloads the plugin directory with cache-busted imports; v1 needs a full restart). If `/reload` does not pick up a change (older versions or the Bun sibling-module cache), use `/restart` (restarts the TUI, not Termux) or quit and reopen Termux as a last resort.
+- After changing code in the repo, copy `src/*.ts`, `package.json`, `tsconfig.json`, `README.md`, `AGENTS.md`, `install.sh`, `LICENSE`, `demo.gif`, `.gitignore` into the plugin dir (leave its `node_modules`/`bun.lock` untouched) and `/reload`. Run `bun test` and `tsc --noEmit` in the repo first.
+- Do NOT symlink the plugin dir to the repo: the repo's npm `node_modules` is missing `solid-js` that `@opencode/plugin/tui` needs at load, which breaks the plugin. The plugin dir must keep its bun-installed `node_modules`.
+
 ## Install / sync
 
 - Universal installer: `bash install.sh` or `curl ... | bash`.
@@ -83,3 +92,53 @@ Format: `MAJOR.MINOR.PATCH` in `package.json` `"version"`.
 - `writeRevisedText` is the only write path in `tui.ts`.
 - Protected tokens (skill/file/agent elements, slash commands, @mentions, URLs, code) must never be altered by the LLM; they are masked to placeholders and restored with strict checks.
 - Plugin never submits a prompt or sends the draft as a chat message.
+
+## Tool calling rules
+
+**Use native harness tool calling for all operations.** Do not simulate, fake, or hallucinate tool calls. Every action that reads, writes, searches, or executes code must go through the provided tool functions.
+
+### Available tool functions
+
+**File operations:**
+- `read` — read file or directory contents
+- `write` — create or overwrite a file
+- `edit` — find and replace exact text in a file
+- `glob` — search file paths with glob patterns
+- `grep` — search file contents with regex or literal text
+
+**Execution:**
+- `shell` — run shell commands (bash)
+- `execute` — run JavaScript in Code Mode for scripting tool calls and HTTP requests
+
+**Interaction:**
+- `question` — ask the user questions with structured options
+- `skill` — load a specialized skill's instructions
+- `subagent` — spawn a child agent for background work
+
+**Web:**
+- `webfetch` — fetch content from HTTP/HTTPS URLs
+- `websearch` — search the web for current information
+
+**Render:**
+- `render_validate_blueprint` — validate a Render Blueprint file
+
+### MCP server tools (call via `execute` with `tools["namespace"]`)
+
+**cloudflare-api** — Cloudflare resources (Workers, D1, R2, KV, DNS, etc.)
+**context7** — Library documentation lookup (use before writing code that uses any library)
+**getdesign** — Design systems and templates
+**github** — GitHub platform (issues, PRs, repos, etc.)
+**motion** — Motion animation library docs and examples
+**opencode** — OpenCode self-management (sessions, worktrees, models)
+**render** — Render deployment and infrastructure
+**supabase** — Supabase database and auth
+**vercel** — Vercel deployments and observability
+
+### Rules
+
+1. **Always use the appropriate tool** for the task. Do not guess file contents, directory structures, or command output — read them.
+2. **Call tools directly** via the harness. Never write pseudo-code or simulated tool calls in your response.
+3. **For library/framework questions, use Context7 first** (`tools["context7"]`). Your training data may be outdated.
+4. **Run independent tool calls in parallel** when possible — they execute simultaneously.
+5. **Verify before committing** — run `bun test` and `tsc --noEmit` after changes.
+6. **Never hallucinate** — if you don't know something, use a tool to find out.
