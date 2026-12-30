@@ -7,7 +7,6 @@ import {
   readTextareaText,
   revise,
   writeRevisedText,
-  writeTextareaText,
   type RendererLike,
   type PromptStyle,
 } from "./core.ts"
@@ -37,7 +36,10 @@ export default Plugin.define({
         )
 
       const textareaBefore = readTextareaText(ta)
-      const draft = input?.trim() || textareaBefore
+      // Always revise the textarea content so editor atomic marks (skill/file/
+      // agent chips) can be preserved by the surgical write. The slash
+      // command's input only selects the style, never replaces the draft.
+      const draft = textareaBefore
       if (!draft.trim()) return toast("Your draft is empty, so there's nothing to tidy up yet.")
       if (ATTACHMENT_RE.test(draft))
         return toast("Looks like there's a paste or attachment in there. I left your draft alone so nothing gets lost.", "error")
@@ -61,7 +63,7 @@ export default Plugin.define({
         if (result === draft) return toast("Your prompt already reads fine, so I didn't change anything.", "info")
         // Prefer the surgical write so editor atomic marks (skill/file/agent
         // chips) survive; fall back to a full replace only if it can't be applied.
-        const written = writeRevisedText(ta, draft, result) || writeTextareaText(ta, result)
+        const written = writeRevisedText(ta, draft, result)
         if (!written) return toast("Couldn't put the revised text back into the prompt box.", "error")
         toast("Done. Give it a read before you hit Enter.", "success")
       } catch (e) {
