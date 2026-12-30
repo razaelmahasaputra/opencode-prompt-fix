@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui"
-import type { ToastVariant } from "@opencode/plugin/tui/context"
+import type { ToastVariant, KeymapCommand } from "@opencode/plugin/tui/context"
 import {
   ATTACHMENT_RE,
   findPromptTextarea,
@@ -35,7 +35,7 @@ export default Plugin.define({
           "error",
         )
 
-      const draft = (input && input.trim()) ? input.trim() : readTextareaText(ta)
+      const draft = input?.trim() || readTextareaText(ta)
       if (!draft.trim()) return toast("Your draft is empty, so there's nothing to tidy up yet.")
       if (ATTACHMENT_RE.test(draft))
         return toast("Looks like there's a paste or attachment in there. I left your draft alone so nothing gets lost.", "error")
@@ -66,7 +66,7 @@ export default Plugin.define({
       }
     }
 
-    const commands: any[] = ([
+    const commands: KeymapCommand[] = ([
       ["fix", "fix"],
       ["revised", "revised"],
       ["technical", "technical"],
