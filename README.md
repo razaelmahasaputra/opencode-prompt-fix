@@ -79,6 +79,10 @@ export PROMPT_FIX_MODEL="openai/gpt-oss-20b"
 
 If no key is configured, the plugin shows an error and leaves your draft untouched. A request-level error such as a malformed model or an invalid parameter stops immediately instead of trying every key; authentication and rate-limit failures do try the next key.
 
+## Privacy and data
+
+The plugin sends your prompt draft to the configured AI provider (Groq by default, or any OpenAI-compatible endpoint you set) for revision. Because the draft leaves your machine, **do not include sensitive information** (secrets, credentials, personal data, proprietary code, or anything you would not paste into a chat with that provider) in a prompt you run through this plugin. Review the provider's data retention and privacy policy before using it on confidential material.
+
 Change the key binding in `~/.config/opencode/cli.json`:
 
 ```json
