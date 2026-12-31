@@ -1,6 +1,6 @@
 # prompt.ai-grammar-fix
 
-An OpenCode TUI plugin. While you are typing a prompt draft, press `Ctrl+Alt+G` (or run `/prompt`) and it asks your configured model — OpenCode's built-in models or an external OpenAI-compatible provider — to fix the grammar, spelling, and clarity of that draft. The revised text goes back into the prompt box, so you can read it and edit it before you send anything.
+An OpenCode TUI plugin. While you are typing a prompt draft, press `Ctrl+Alt+G` (or run `/prompt`) and it asks your configured model — OpenCode's built-in models or an external OpenAI-compatible provider — to fix the grammar, spelling, and clarity of that draft. The revised text goes back into the prompt box, so you can read it and edit it before you send anything. Press `Ctrl+Alt+G` then `S` within 2 seconds (`Ctrl+Alt+G+S`) to show OpenCode usage stats, or `Ctrl+Alt+G` then `M` (`Ctrl+Alt+G+M`) to show provider, model, masked API key, and company info in a modal popup.
 
 The plugin never submits a prompt and never sends your draft as a chat message.
 
@@ -45,7 +45,7 @@ Restart OpenCode, or run `/reload` in the TUI. The plugin depends on the `openai
 
 To enable OpenCode built-in models with default options, add the `plugins` entry shown in [Configure](#configure) (the installer does this for you). Without an entry or API keys, the plugin falls back to the external API path and reports that `PROMPT_FIX_API_KEYS` is missing.
 
-The plugin id is `prompt.ai-grammar-fix`. The key binding is `Ctrl+Alt+G`.
+The plugin id is `prompt.ai-grammar-fix`. The key binding is `Ctrl+Alt+G`; press `Ctrl+Alt+G` then `S` for stats, or `Ctrl+Alt+G` then `M` for model info.
 
 ### Option B: npm package
 
@@ -164,6 +164,8 @@ Check the JSON after editing. The TUI picks up `cli.json` changes without a rest
 
 If the draft is empty, the plugin says so and does nothing. If it contains a paste or attachment marker, the plugin refuses to rewrite it, so an attachment cannot be silently replaced.
 
+After you press `Ctrl+Alt+G`, the plugin waits briefly and shows a hint. Press `S` within 2 seconds (or run "Show stats" from the command palette) to open a modal with the plugin's own grammar-fix usage for today: how many times you prompted, how many times the AI fixed your grammar, and how many tokens were used. Press `M` within 2 seconds (or run "Show model info" from the command palette) to open a modal with the resolved provider ID, model ID, masked API key, and company ID; press `C` while that modal is open to copy the full API key to the clipboard. If you wait longer, the grammar fix runs instead. Options are re-read from config each time, so the modals reflect the latest settings.
+
 ## Errors and diagnostics
 
 Every failure is logged to the OpenCode console/log with a `[prompt-fix]` prefix (including stack traces and full error details), while the TUI shows a short message explaining what happened and what to do next:
@@ -193,7 +195,7 @@ bun run typecheck
 ```
 
 - `src/core.ts`: logic without OpenCode dependencies, including token masking, restoration, guards, `opencode.json(c)` parsing, friendly error mapping, and the textarea write path.
-- `src/tui.ts`: the OpenCode TUI plugin, keybinding, slash commands, config loading, logging, and toasts.
+- `src/tui.ts`: the OpenCode TUI plugin, keybindings, slash commands, config loading, logging, toasts, and the stats/model-info modals.
 - `src/core.test.ts`: unit tests with a mocked fetch, config parsing, error-message mapping, and textarea write tests.
 - `.husky/pre-commit`: runs `bun test && bun run typecheck` before every commit. Run `bunx husky` once if hooks are not active after cloning.
 
@@ -206,7 +208,7 @@ Run the tests before changing the masking rules. The tests cover whole-element m
 - **Warning about a legacy config file**: move the old `prompt.ai-grammar-fix.json` settings into the plugin's `options` in `opencode.json`.
 - **API or model error toast**: the toast explains the likely cause — rejected key (check `PROMPT_FIX_API_KEYS` and model access), rate limit, network/`PROMPT_FIX_BASE_URL` problem, provider 5xx, or wrong model name. Full details are in the OpenCode log under `[prompt-fix]`; set `debug: true` for extra toast detail.
 - **OpenCode built-in model error**: check that the `model` in the plugin's `options` in `~/.config/opencode/opencode.json` matches a model available in your OpenCode instance. Run `/model list` in OpenCode to see available models. If OpenCode reports that built-in generation is unavailable, upgrade OpenCode or disable `useOpencodeBuiltin`.
-- **The binding does nothing**: confirm the command id in `cli.json` is `prompt.ai-grammar-fix`, and that the JSON is valid.
+- **The binding does nothing**: confirm the command id in `cli.json` is `prompt.ai-grammar-fix` (or `prompt.ai-grammar-fix.stats` for the stats popup, `prompt.ai-grammar-fix.model` for the model info popup), and that the JSON is valid. `Ctrl+Alt+G+S` and `Ctrl+Alt+G+M` are key sequences: press `Ctrl+Alt+G`, release, then press `S` or `M` within the 2-second delay. If you wait longer, the grammar fix runs instead.
 - **The result is rejected for missing or changed protected text**: the draft contained a span the plugin could not map or the model altered it. The original draft stays intact; try again.
 - **"Couldn't put the revised text back"**: check your draft before retrying. The OpenCode log contains the expected and actual previews; enable `debug: true` to show the reason in the toast.
 

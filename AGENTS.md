@@ -9,7 +9,7 @@ Context for AI agents working on this repository.
 - **Type:** OpenCode TUI plugin (TypeScript, no build step)
 - **Purpose:** Tidies up grammar, spelling, and clarity of the prompt draft currently being typed, without sending it. Preserves rigid tokens (skill/file/agent elements, slash commands, @mentions, URLs, code).
 - **Plugin id:** `prompt.ai-grammar-fix`
-- **Keybinding:** `Ctrl+Alt+G`
+- **Keybindings:** `Ctrl+Alt+G` (fix prompt, waits 2s for follow-up `S`/`M`), `Ctrl+Alt+G+S` within that delay (show stats modal), `Ctrl+Alt+G+M` within that delay (show model info modal with `C` copy action)
 - **Slash commands:** `/prompt` (default fix), `/prompt:fix`, `/prompt:revised`, `/prompt:technical`, `/prompt:humanized`, `/prompt:typo`
 - **Runtime deps:** `@opencode/plugin ^2.6.7`, `openai ^7.82.1`
 - **Dev deps:** `@types/node`, `typescript`
@@ -36,7 +36,7 @@ AGENTS.md
 ## Code quality checks (run before every commit)
 
 ```sh
-bun test              # must pass (currently 42 tests)
+bun test              # must pass (currently 51 tests)
 ./node_modules/.bin/tsc --noEmit   # must be clean
 ```
 
@@ -56,7 +56,7 @@ Format: `MAJOR.MINOR.PATCH` in `package.json` `"version"`.
 - While `0.x.x`, the API is considered unstable.
 - Every `npm publish` requires a unique, higher version than the registry.
 - Bump the version in `package.json` before publishing; commit, push, and always create a Git tag: `git tag v<version> && git push --tags`.
-- Current version: `0.1.0`.
+- Current version: `0.2.0`.
 
 ## Configuration
 

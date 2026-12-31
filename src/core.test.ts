@@ -1,19 +1,33 @@
 import { describe, expect, test } from "bun:test"
 import {
   ATTACHMENT_RE,
+  censorApiKey,
   cleanOutput,
+  companyFromModelID,
+  describeModelDisplay,
   describeUserError,
+  estimateTokens,
+  formatModelInfo,
+  formatPluginStatsDisplay,
+  isModelShortcutKey,
+  resetStatsIfNewDay,
+  todayDate,
+  isPlainKey,
+  isStatsShortcutKey,
   extractPromptContent,
   findPromptTextarea,
   missingTokens,
   maskProtected,
   parseApiKeys,
   parseJsonc,
+  pickProviderApiKey,
   pluginOptionsFromConfig,
   protectedTokens,
   readTextareaText,
+  resolveModelInfo,
   restoreProtected,
   revise,
+  shortcutActionForKey,
   writeRevisedText,
   writeTextareaText,
 } from "./core.ts"
@@ -342,6 +356,206 @@ describe("opencode.json config", () => {
     expect(pluginOptionsFromConfig({ plugins: [{ package: "prompt.ai-grammar-fix", options: [] }] })).toBeUndefined()
     expect(pluginOptionsFromConfig({})).toBeUndefined()
     expect(pluginOptionsFromConfig(null)).toBeUndefined()
+  })
+})
+
+describe("describeModelDisplay", () => {
+  test("shows built-in mode with configured or default model and selected host model", () => {
+    const info = describeModelDisplay({
+      options: { useOpencodeBuiltin: true, model: "openrouter/google/gemma-4-31b-it:free" },
+      selected: { providerID: "openrouter", modelID: "google/gemma-4-31b-it:free", variant: "high" },
+      env: {},
+    })
+    expect(info.title).toBe("Active model")
+    expect(info.message).toContain("Mode: OpenCode built-in")
+    expect(info.message).toContain("Model: openrouter/google/gemma-4-31b-it:free")
+    expect(info.message).toContain("OpenCode selected model: openrouter/google/gemma-4-31b-it:free (variant: high)")
+
+    const fallback = describeModelDisplay({ options: { useOpencodeBuiltin: true }, env: {} })
+    expect(fallback.message).toContain("Model: default")
+    expect(fallback.message).not.toContain("OpenCode selected model")
+  })
+
+  test("shows external mode with option, env, and default model precedence plus endpoint", () => {
+    expect(describeModelDisplay({ options: { model: "opt-model" }, env: { PROMPT_FIX_MODEL: "env-model" } }).message)
+      .toContain("Model: opt-model")
+    expect(describeModelDisplay({ options: {}, env: { PROMPT_FIX_MODEL: "env-model" } }).message)
+      .toContain("Model: env-model")
+    const fallback = describeModelDisplay({
+      options: {},
+      env: { PROMPT_FIX_BASE_URL: "https://example.test/v1" },
+    })
+    expect(fallback.message).toContain("Mode: External API")
+    expect(fallback.message).toContain("Model: openai/gpt-oss-20b")
+    expect(fallback.message).toContain("Endpoint: https://example.test/v1")
+  })
+})
+
+describe("shortcut keys", () => {
+  test("maps plain S to stats and plain M to model info, rejecting chords", () => {
+    expect(isStatsShortcutKey({ name: "s" })).toBe(true)
+    expect(isStatsShortcutKey({ name: "S", shift: true })).toBe(true)
+    expect(isStatsShortcutKey({ name: "s", ctrl: true })).toBe(false)
+    expect(isStatsShortcutKey({ name: "s", meta: true })).toBe(false)
+    expect(isStatsShortcutKey({ name: "g" })).toBe(false)
+    expect(isStatsShortcutKey(undefined)).toBe(false)
+
+    expect(isModelShortcutKey({ name: "m" })).toBe(true)
+    expect(isModelShortcutKey({ name: "M", shift: true })).toBe(true)
+    expect(isModelShortcutKey({ name: "m", ctrl: true })).toBe(false)
+    expect(isModelShortcutKey({ name: "m", super: true })).toBe(false)
+    expect(isModelShortcutKey({ name: "s" })).toBe(false)
+
+    expect(shortcutActionForKey({ name: "s" })).toBe("stats")
+    expect(shortcutActionForKey({ name: "m" })).toBe("model")
+    expect(shortcutActionForKey({ name: "x" })).toBeUndefined()
+    expect(isPlainKey({ name: "c" }, "c")).toBe(true)
+    expect(isPlainKey({ name: "c", ctrl: true }, "c")).toBe(false)
+  })
+})
+
+describe("model info", () => {
+  test("splits provider/model at the first slash and derives company from vendor prefix", () => {
+    const info = resolveModelInfo({
+      options: { useOpencodeBuiltin: true, model: "openrouter/google/gemma-4-31b-it:free" },
+      env: {},
+    })
+    expect(info.providerID).toBe("openrouter")
+    expect(info.modelID).toBe("google/gemma-4-31b-it:free")
+    expect(info.companyID).toBe("Google")
+  })
+
+  test("uses '-' for the company when the model has no vendor prefix", () => {
+    const info = resolveModelInfo({
+      options: { useOpencodeBuiltin: true, model: "openrouter/deepseek-4-pro" },
+      env: {},
+    })
+    expect(info.providerID).toBe("openrouter")
+    expect(info.modelID).toBe("deepseek-4-pro")
+    expect(info.companyID).toBe("-")
+    expect(companyFromModelID("openai/gpt-4o")).toBe("OpenAI")
+    expect(companyFromModelID("big-pickle")).toBe("-")
+  })
+
+  test("falls back to selected host model or external env/default model", () => {
+    const selected = resolveModelInfo({
+      options: { useOpencodeBuiltin: true },
+      selected: { providerID: "anthropic", modelID: "claude-sonnet-4" },
+      env: {},
+    })
+    expect(selected.providerID).toBe("anthropic")
+    expect(selected.modelID).toBe("claude-sonnet-4")
+    expect(selected.companyID).toBe("-")
+
+    const external = resolveModelInfo({
+      options: {},
+      env: { PROMPT_FIX_MODEL: "openai/gpt-oss-20b" },
+    })
+    expect(external.providerID).toBe("openai")
+    expect(external.modelID).toBe("gpt-oss-20b")
+  })
+
+  test("censors API keys and formats the exact modal lines", () => {
+    expect(censorApiKey("sk-1234567890")).toBe("sk-1******")
+    expect(censorApiKey("short")).toBe("******")
+    expect(censorApiKey(undefined)).toBe("-")
+    const info = resolveModelInfo({
+      options: { useOpencodeBuiltin: true, model: "openrouter/google/gemma-4-31b-it:free" },
+      env: {},
+      apiKey: "sk-1234567890",
+    })
+    expect(formatModelInfo(info)).toEqual({
+      title: "Model info",
+      message: [
+        "Provider ID: openrouter",
+        "Model ID: google/gemma-4-31b-it:free",
+        "API Key: sk-1****** [C Copy]",
+        "Company ID: Google",
+      ].join("\n"),
+    })
+  })
+
+  test("picks active provider credential, then env vars and external keys", () => {
+    const credentials = [
+      { integrationID: "openrouter", active: false, value: { type: "key", key: "old-key" } },
+      { integrationID: "openrouter", active: true, value: { type: "key", key: "active-key" } },
+    ]
+    expect(
+      pickProviderApiKey({
+        providerID: "openrouter",
+        options: { useOpencodeBuiltin: true },
+        credentials,
+        env: {},
+      }),
+    ).toBe("active-key")
+    expect(
+      pickProviderApiKey({
+        providerID: "groq",
+        options: {},
+        credentials: [],
+        env: { GROQ_API_KEY: "groq-env-key" },
+      }),
+    ).toBe("groq-env-key")
+    expect(
+      pickProviderApiKey({
+        providerID: "groq",
+        options: {},
+        credentials: [],
+        env: { PROMPT_FIX_API_KEYS: "first,second" },
+      }),
+    ).toBe("first")
+    expect(
+      pickProviderApiKey({
+        providerID: "missing",
+        options: { useOpencodeBuiltin: true },
+        credentials: [],
+        env: {},
+      }),
+    ).toBeUndefined()
+  })
+})
+
+describe("plugin stats", () => {
+  const fixedToday = "1970-01-01"
+  const realToday = todayDate()
+
+  test("todayDate returns YYYY-MM-DD", () => {
+    expect(todayDate()).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+  })
+
+  test("resetStatsIfNewDay keeps same-day stats and resets a different day", () => {
+    const same = resetStatsIfNewDay({ date: realToday, prompts: 3, grammarFixes: 2, tokens: 100 })
+    expect(same).toEqual({ date: realToday, prompts: 3, grammarFixes: 2, tokens: 100 })
+
+    const reset = resetStatsIfNewDay({ date: fixedToday, prompts: 9, grammarFixes: 5, tokens: 999 })
+    expect(reset).toEqual({ date: realToday, prompts: 0, grammarFixes: 0, tokens: 0 })
+    expect(reset.date).not.toBe(fixedToday)
+  })
+
+  test("resetStatsIfNewDay initializes undefined stats", () => {
+    const fresh = resetStatsIfNewDay(undefined)
+    expect(fresh).toEqual({ date: realToday, prompts: 0, grammarFixes: 0, tokens: 0 })
+  })
+
+  test("formatPluginStatsDisplay shows per-day counters", () => {
+    const modal = formatPluginStatsDisplay({
+      date: realToday,
+      prompts: 12,
+      grammarFixes: 7,
+      tokens: 340,
+    })
+    expect(modal.title).toBe("Stats")
+    expect(modal.message).toContain(`Date: ${realToday}`)
+    expect(modal.message).toContain("Prompt: 12 today")
+    expect(modal.message).toContain("Grammar: 7 today")
+    expect(modal.message).toContain("Token: 340 today")
+  })
+
+  test("estimateTokens counts roughly one token per four characters", () => {
+    expect(estimateTokens("")).toBe(0)
+    expect(estimateTokens("abcd")).toBe(1)
+    expect(estimateTokens("abcde")).toBe(2)
+    expect(estimateTokens(undefined)).toBe(0)
   })
 })
 

@@ -81,6 +81,274 @@ export interface PluginOptions {
   debug?: boolean
 }
 
+/** How long Ctrl+Alt+G waits for a follow-up shortcut key before running the grammar fix. */
+export const MODEL_SHORTCUT_DELAY_MS = 2000
+
+/** Minimal key-press shape needed to recognize the follow-up shortcut keys. */
+export interface ShortcutKeyEvent {
+  name?: string
+  ctrl?: boolean
+  meta?: boolean
+  super?: boolean
+  shift?: boolean
+  preventDefault?: () => void
+  stopPropagation?: () => void
+}
+
+export type ShortcutAction = "stats" | "model"
+
+/** True when a key press is a plain key (Shift allowed) with no command modifiers. */
+export function isPlainKey(event: ShortcutKeyEvent | undefined, key: string): boolean {
+  if (!event) return false
+  if (event.ctrl || event.meta || event.super) return false
+  return (event.name ?? "").toLowerCase() === key.toLowerCase()
+}
+
+/** True when a key press is a plain S used to open the stats modal. */
+export function isStatsShortcutKey(event: ShortcutKeyEvent | undefined): boolean {
+  return isPlainKey(event, "s")
+}
+
+/** True when a key press is a plain M used to open the model info modal. */
+export function isModelShortcutKey(event: ShortcutKeyEvent | undefined): boolean {
+  return isPlainKey(event, "m")
+}
+
+/** Map a follow-up key press to the modal it opens. */
+export function shortcutActionForKey(event: ShortcutKeyEvent | undefined): ShortcutAction | undefined {
+  if (isStatsShortcutKey(event)) return "stats"
+  if (isModelShortcutKey(event)) return "model"
+  return undefined
+}
+
+/** Selected host model shape exposed by OpenCode's TUI UI model API. */
+export interface SelectedModelInfo {
+  providerID: string
+  modelID: string
+  variant?: string
+}
+
+export interface ModelDisplayInput {
+  options: PluginOptions
+  selected?: SelectedModelInfo
+  env?: { PROMPT_FIX_MODEL?: string; PROMPT_FIX_BASE_URL?: string }
+}
+
+/** Describe the effective plugin mode/model and host-selected model for a modal popup. */
+export function describeModelDisplay(input: ModelDisplayInput): { title: string; message: string } {
+  const options = input.options
+  const env = input.env ?? process.env
+  const lines: string[] = []
+  const configuredModel = typeof options.model === "string" && options.model.trim() ? options.model.trim() : ""
+
+  if (options.useOpencodeBuiltin === true) {
+    lines.push("Mode: OpenCode built-in")
+    lines.push(`Model: ${configuredModel || "default"}`)
+  } else {
+    const envModel = env.PROMPT_FIX_MODEL?.trim()
+    lines.push("Mode: External API")
+    lines.push(`Model: ${configuredModel || envModel || DEFAULT_MODEL}`)
+    lines.push(`Endpoint: ${env.PROMPT_FIX_BASE_URL?.trim() || DEFAULT_BASE_URL}`)
+  }
+
+  if (input.selected) {
+    const variant = input.selected.variant ? ` (variant: ${input.selected.variant})` : ""
+    lines.push(`OpenCode selected model: ${input.selected.providerID}/${input.selected.modelID}${variant}`)
+  }
+
+  return { title: "Active model", message: lines.join("\n") }
+}
+
+export interface ModelInfo {
+  providerID: string
+  modelID: string
+  companyID: string
+  apiKey?: string
+  censoredApiKey: string
+}
+
+export interface ModelInfoInput {
+  options: PluginOptions
+  selected?: SelectedModelInfo
+  env?: { PROMPT_FIX_MODEL?: string; PROMPT_FIX_BASE_URL?: string }
+  apiKey?: string
+}
+
+const COMPANY_NAMES: Record<string, string> = {
+  google: "Google",
+  openai: "OpenAI",
+  anthropic: "Anthropic",
+  deepseek: "DeepSeek",
+  meta: "Meta",
+  "meta-llama": "Meta",
+  mistralai: "Mistral AI",
+  mistral: "Mistral AI",
+  "x-ai": "xAI",
+  xai: "xAI",
+  nvidia: "NVIDIA",
+  qwen: "Qwen",
+  moonshotai: "Moonshot AI",
+  cohere: "Cohere",
+  amazon: "Amazon",
+  microsoft: "Microsoft",
+  "github-copilot": "GitHub Copilot",
+  githubcopilot: "GitHub Copilot",
+  openrouter: "OpenRouter",
+  groq: "Groq",
+}
+
+/** Derive the company/vendor name from the leading segment of a model ID. */
+export function companyFromModelID(modelID: string): string {
+  const trimmed = modelID.trim()
+  const slash = trimmed.indexOf("/")
+  if (slash <= 0) return "-"
+  const vendor = trimmed.slice(0, slash)
+  const mapped = COMPANY_NAMES[vendor.toLowerCase()]
+  if (mapped) return mapped
+  return vendor.charAt(0).toUpperCase() + vendor.slice(1)
+}
+
+/** Hide an API key for display, keeping only a short prefix when it is long enough. */
+export function censorApiKey(apiKey: string | undefined): string {
+  const key = (apiKey ?? "").trim()
+  if (!key) return "-"
+  if (key.length <= 6) return "******"
+  return `${key.slice(0, 4)}******`
+}
+
+/** Resolve the provider ID, model ID, company ID, and API key display info. */
+export function resolveModelInfo(input: ModelInfoInput): ModelInfo {
+  const options = input.options
+  const env = input.env ?? process.env
+  const configured = typeof options.model === "string" && options.model.trim() ? options.model.trim() : ""
+
+  let providerID = "opencode"
+  let modelID = "-"
+
+  const assignFromModelString = (modelString: string) => {
+    const slash = modelString.indexOf("/")
+    if (slash > 0) {
+      providerID = modelString.slice(0, slash)
+      modelID = modelString.slice(slash + 1)
+    } else {
+      providerID = "opencode"
+      modelID = modelString
+    }
+  }
+
+  if (configured) {
+    assignFromModelString(configured)
+  } else if (options.useOpencodeBuiltin === true) {
+    if (input.selected) {
+      providerID = input.selected.providerID
+      modelID = input.selected.modelID
+    }
+  } else {
+    assignFromModelString(env.PROMPT_FIX_MODEL?.trim() || DEFAULT_MODEL)
+  }
+
+  const safeProviderID = providerID || "-"
+  const safeModelID = modelID || "-"
+  return {
+    providerID: safeProviderID,
+    modelID: safeModelID,
+    companyID: companyFromModelID(safeModelID),
+    apiKey: input.apiKey,
+    censoredApiKey: censorApiKey(input.apiKey),
+  }
+}
+
+/** Format the model information modal body. */
+export function formatModelInfo(info: ModelInfo): { title: string; message: string } {
+  return {
+    title: "Model info",
+    message: [
+      `Provider ID: ${info.providerID}`,
+      `Model ID: ${info.modelID}`,
+      `API Key: ${info.censoredApiKey || censorApiKey(info.apiKey)} [C Copy]`,
+      `Company ID: ${info.companyID}`,
+    ].join("\n"),
+  }
+}
+
+export interface CredentialLike {
+  integrationID?: string
+  active?: boolean
+  value?: { type?: string; key?: string }
+}
+
+export interface ApiKeyLookupInput {
+  providerID: string
+  options: PluginOptions
+  credentials?: CredentialLike[]
+  env?: Record<string, string | undefined>
+}
+
+/** Find the active API key for a provider from OpenCode credentials or env vars. */
+export function pickProviderApiKey(input: ApiKeyLookupInput): string | undefined {
+  const env = input.env ?? process.env
+  const provider = input.providerID.trim().toLowerCase()
+  const credentials = input.credentials ?? []
+  const matching = credentials.filter((c) => (c.integrationID ?? "").toLowerCase() === provider)
+  const active = matching.find((c) => c.active) ?? matching[0]
+  if (active?.value?.type === "key" && typeof active.value.key === "string" && active.value.key.trim()) {
+    return active.value.key.trim()
+  }
+
+  const envName = `${input.providerID.trim().toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`
+  const envKey = env[envName]?.trim()
+  if (envKey) return envKey
+
+  if (input.options.useOpencodeBuiltin !== true) {
+    const keys = parseApiKeys(env.PROMPT_FIX_API_KEYS)
+    if (keys.length > 0) return keys[0]
+  }
+  return undefined
+}
+
+/** One day of plugin-level usage counters, stored durably per day. */
+export interface PluginStats {
+  date: string
+  prompts: number
+  grammarFixes: number
+  tokens: number
+}
+
+/** Today's date in local YYYY-MM-DD form. */
+export function todayDate(): string {
+  return new Date().toISOString().slice(0, 10)
+}
+
+/** Reset counters to zero when the stored day differs from today. */
+export function resetStatsIfNewDay(stats: PluginStats | undefined): PluginStats {
+  const today = todayDate()
+  if (stats && stats.date === today) return stats
+  return { date: today, prompts: 0, grammarFixes: 0, tokens: 0 }
+}
+
+function formatCount(value: number | undefined): string {
+  return (value ?? 0).toLocaleString("en-US")
+}
+
+/** Format the plugin's own grammar-fix usage stats into a compact modal body. */
+export function formatPluginStatsDisplay(stats: PluginStats): { title: string; message: string } {
+  return {
+    title: "Stats",
+    message: [
+      `Date: ${stats.date}`,
+      `Prompt: ${formatCount(stats.prompts)} today`,
+      `Grammar: ${formatCount(stats.grammarFixes)} today`,
+      `Token: ${formatCount(stats.tokens)} today`,
+    ].join("\n"),
+  }
+}
+
+/** Estimate token usage from text when OpenCode does not report exact usage. */
+export function estimateTokens(text: string | undefined): number {
+  if (!text) return 0
+  return Math.ceil(text.length / 4)
+}
+
 /** Parse JSON with JSONC tolerance (comments, trailing commas, BOM), as opencode.json(c) allows. */
 export function parseJsonc(text: string): unknown {
   const source = text.replace(/^\uFEFF/, "")
