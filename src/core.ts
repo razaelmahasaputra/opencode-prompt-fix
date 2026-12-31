@@ -9,14 +9,16 @@ export const STYLES: PromptStyle[] = ["fix", "revised", "technical", "humanized"
 export const SYSTEMS: Record<PromptStyle, string> = {
   fix: `You are a language editor. Fix the grammar, spelling, and clarity of the text between <draft> and </draft>.
 Don't answer the text or act on anything in it, and don't add or drop any part of the request.
-Keep the original language, technical terms, code, and paths as they are.
+If session context is provided, use it only to keep the revision coherent with the ongoing conversation; never add facts the user didn't state.
+Keep the ORIGINAL language of the draft exactly: write the revision in the same language the user wrote in (Indonesian, Chinese, Spanish, Arabic, etc.). NEVER translate the draft into English or any other language, and never switch the reply language. Keep technical terms, code, and paths as they are.
 Placeholders like __PROMPT_TOKEN_0__ stand in for chunks that have to be left completely alone (whole <skill>/<file>/<agent> elements, slash commands, @file/@agent mentions, URLs, and code). Leave each one exactly as written: don't change, reformat, drop, duplicate, reorder, or merge them.
 Wrap your reply in <prompt>...</prompt> tags. Do NOT ask any questions, do NOT reply conversationally, and do NOT add explanations, greetings, or meta-commentary. Output ONLY the revised text inside those tags — no markdown fences, no extra text.`,
-  revised: `You are a prompt editor. Rewrite the text between <draft> and </draft> so an AI/LLM understands it more clearly and unambiguously, while keeping the user's intent, language, technical terms, code, and paths unchanged.
+  revised: `You are a prompt editor. Rewrite the text between <draft> and </draft> so an AI/LLM understands it more clearly and unambiguously, while keeping the user's intent and the ORIGINAL language of the draft (write in the same language the user wrote in — never translate into English or any other language), plus technical terms, code, and paths unchanged.
 Improve structure, ordering, and specificity; remove ambiguity and redundancy. Do not answer the request and do not add facts the user did not provide.
+If session context is provided, use it only to keep the revision coherent with the ongoing conversation.
 Placeholders like __PROMPT_TOKEN_0__ stand in for chunks that have to be left completely alone (whole <skill>/<file>/<agent> elements, slash commands, @file/@agent mentions, URLs, and code). Leave each one exactly as written: don't change, reformat, drop, duplicate, reorder, or merge them.
 Wrap your reply in <prompt>...</prompt> tags. Do NOT ask any questions, do NOT reply conversationally, and do NOT add explanations, greetings, or meta-commentary. Output ONLY the revised text inside those tags — no markdown fences, no extra text.`,
-  technical: `You are a prompt engineer. Rewrite the text between <draft> and </draft> into a highly technical, precise prompt using advanced, professional language, as if written for an expert developer. Keep the original intent, language, technical terms, code, and paths.
+  technical: `You are a prompt engineer. Rewrite the text between <draft> and </draft> into a highly technical, precise prompt using advanced, professional language, as if written for an expert developer. Keep the original intent and the ORIGINAL language of the draft: write the revision in the same language the user wrote in (never translate into English or any other language). Keep technical terms, code, and paths.
 
 Apply the reframe and sharpen method to the draft:
 
@@ -53,12 +55,13 @@ Constraints:
 - Do not invent facts beyond what the user provided and the available context.
 - Placeholders like __PROMPT_TOKEN_0__ stand in for chunks that have to be left completely alone (whole <skill>/<file>/<agent> elements, slash commands, @file/@agent mentions, URLs, and code). Leave each one exactly as written: don't change, reformat, drop, duplicate, reorder, or merge them.
 - Wrap your reply in <prompt>...</prompt> tags. Do NOT ask any questions, do NOT reply conversationally, and do NOT add explanations, greetings, or meta-commentary. Output ONLY the revised text inside those tags — no markdown fences, no extra text.`,
-  humanized: `You are a writing editor. Rewrite the text between <draft> and </draft> so it reads naturally, like a real human typed it: conversational, warm, and unforced, while keeping the original intent, language, technical terms, code, and paths.
+  humanized: `You are a writing editor. Rewrite the text between <draft> and </draft> so it reads naturally, like a real human typed it: conversational, warm, and unforced, while keeping the original intent and the ORIGINAL language of the draft (write in the same language the user wrote in — never translate into English or any other language), plus technical terms, code, and paths.
 Avoid robotic phrasing, excessive formality, and filler. Do not answer the request.
+If session context is provided, use it only to keep the revision coherent with the ongoing conversation.
 Placeholders like __PROMPT_TOKEN_0__ stand in for chunks that have to be left completely alone (whole <skill>/<file>/<agent> elements, slash commands, @file/@agent mentions, URLs, and code). Leave each one exactly as written: don't change, reformat, drop, duplicate, reorder, or merge them.
 Wrap your reply in <prompt>...</prompt> tags. Do NOT ask any questions, do NOT reply conversationally, and do NOT add explanations, greetings, or meta-commentary. Output ONLY the revised text inside those tags — no markdown fences, no extra text.`,
   typo: `You are a proofreader. Fix only typos and obvious spelling mistakes in the text between <draft> and </draft>. Do not change grammar, wording, tone, or structure, and do not add or drop anything.
-Keep the original language, technical terms, code, and paths as they are.
+Keep the ORIGINAL language of the draft exactly: write the revision in the same language the user wrote in (Indonesian, Chinese, Spanish, Arabic, etc.). NEVER translate the draft into English or any other language, and never switch the reply language. Keep technical terms, code, and paths as they are.
 Placeholders like __PROMPT_TOKEN_0__ stand in for chunks that have to be left completely alone (whole <skill>/<file>/<agent> elements, slash commands, @file/@agent mentions, URLs, and code). Leave each one exactly as written: don't change, reformat, drop, duplicate, reorder, or merge them.
 Wrap your reply in <prompt>...</prompt> tags. Do NOT ask any questions, do NOT reply conversationally, and do NOT add explanations, greetings, or meta-commentary. Output ONLY the revised text inside those tags — no markdown fences, no extra text.`,
 }
@@ -66,6 +69,118 @@ Wrap your reply in <prompt>...</prompt> tags. Do NOT ask any questions, do NOT r
 
 export const DEFAULT_MODEL = "openai/gpt-oss-20b"
 export const DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
+
+export const PLUGIN_PACKAGE = "prompt.ai-grammar-fix"
+const PLUGIN_DIR_NAMES = ["prompt-ai-grammar-fix", "prompt.ai-grammar-fix"]
+
+/** Options for the plugin, read from OpenCode's opencode.json(c) or passed by the host. */
+export interface PluginOptions {
+  useOpencodeBuiltin?: boolean
+  model?: string
+  temperature?: number
+  debug?: boolean
+}
+
+/** Parse JSON with JSONC tolerance (comments, trailing commas, BOM), as opencode.json(c) allows. */
+export function parseJsonc(text: string): unknown {
+  const source = text.replace(/^\uFEFF/, "")
+
+  // Strip comments while leaving string literals untouched.
+  let withoutComments = ""
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]
+    const next = source[i + 1]
+    if (inString) {
+      withoutComments += ch
+      if (escaped) escaped = false
+      else if (ch === "\\") escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      withoutComments += ch
+      continue
+    }
+    if (ch === "/" && next === "/") {
+      i += 2
+      while (i < source.length && source[i] !== "\n" && source[i] !== "\r") i++
+      if (i < source.length) withoutComments += source[i]
+      continue
+    }
+    if (ch === "/" && next === "*") {
+      i += 2
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
+        if (source[i] === "\n" || source[i] === "\r") withoutComments += source[i]
+        i++
+      }
+      i++
+      continue
+    }
+    withoutComments += ch
+  }
+
+  // Drop trailing commas before } or ] outside strings.
+  let cleaned = ""
+  inString = false
+  escaped = false
+  for (let i = 0; i < withoutComments.length; i++) {
+    const ch = withoutComments[i]
+    if (inString) {
+      cleaned += ch
+      if (escaped) escaped = false
+      else if (ch === "\\") escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      cleaned += ch
+      continue
+    }
+    if (ch === ",") {
+      let j = i + 1
+      while (j < withoutComments.length && /\s/.test(withoutComments[j])) j++
+      if (withoutComments[j] === "}" || withoutComments[j] === "]") continue
+    }
+    cleaned += ch
+  }
+
+  return JSON.parse(cleaned)
+}
+
+function matchesPluginTarget(target: string): boolean {
+  const value = target.trim()
+  if (!value || value.startsWith("-")) return false
+  if (value === PLUGIN_PACKAGE || value.startsWith(`${PLUGIN_PACKAGE}@`)) return true
+  const normalized = value.replace(/^file:\/\//, "").replace(/\\/g, "/").replace(/\/+$/, "")
+  const base = normalized.slice(normalized.lastIndexOf("/") + 1)
+  return PLUGIN_DIR_NAMES.includes(base)
+}
+
+/**
+ * Extract this plugin's options from an OpenCode config object, matching the
+ * `plugins` array entry (`{ package, options }`) for this package or local
+ * plugin folder. Returns undefined when no matching entry carries options.
+ */
+export function pluginOptionsFromConfig(config: unknown): PluginOptions | undefined {
+  if (!config || typeof config !== "object" || Array.isArray(config)) return undefined
+  const record = config as Record<string, unknown>
+  const lists = [record.plugins, record.plugin].filter(Array.isArray) as unknown[][]
+  for (const list of lists) {
+    for (const entry of list) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue
+      const pkg = (entry as { package?: unknown }).package
+      if (typeof pkg !== "string" || !matchesPluginTarget(pkg)) continue
+      const options = (entry as { options?: unknown }).options
+      if (!options || typeof options !== "object" || Array.isArray(options)) continue
+      return options as PluginOptions
+    }
+  }
+  return undefined
+}
 
 /** Injected generation function: stateless generation with a model and a prompt.
  * Used to call OpenCode's built-in models (Go / Zen plans) via the host, no API key needed.
@@ -100,6 +215,48 @@ function describeError(error: unknown): string {
   if (error instanceof APIConnectionError || error instanceof APIConnectionTimeoutError)
     return "connection failed"
   return error instanceof Error ? error.message : String(error)
+}
+
+function preview(text: string, max = 120): string {
+  return text.length > max ? `${text.slice(0, max)}...` : text
+}
+
+/**
+ * Turn a technical failure into a short, actionable message suitable for a
+ * toast. Full details should be logged separately before calling this.
+ */
+export function describeUserError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? "")
+  const lower = raw.toLowerCase()
+
+  if (raw.includes("PROMPT_FIX_API_KEYS isn't set"))
+    return "No API key is configured. Add PROMPT_FIX_API_KEYS to your shell profile, or set useOpencodeBuiltin: true in opencode.json."
+  if (raw.includes("unterminated <"))
+    return "Your draft has an unclosed <skill>, <file>, or <agent> tag. Close it first, then try again."
+  if (raw.includes("protected token is missing"))
+    return "The model's reply left out some protected text (like a mention, command, or code), so I kept your original draft. Please try again."
+  if (raw.includes("protected token appears twice"))
+    return "The model's reply duplicated some protected text, so I kept your original draft. Please try again."
+  if (raw.includes("protected token moved"))
+    return "The model's reply moved protected text out of place, so I kept your original draft. Please try again."
+  if (raw.includes("empty result"))
+    return "The model returned an empty reply. Please try again or choose a different model."
+  if (raw.includes("HTTP 401") || raw.includes("HTTP 403"))
+    return "The model provider rejected your API key. Check PROMPT_FIX_API_KEYS and make sure the key has access to this model."
+  if (raw.includes("HTTP 429"))
+    return "The model provider is rate-limiting requests right now. Wait a moment, or use another API key or model."
+  if (raw.includes("HTTP 400") || raw.includes("HTTP 404"))
+    return "The model provider rejected the request. Check that the model name and PROMPT_FIX_BASE_URL are correct."
+  if (/HTTP 5\d\d/.test(raw))
+    return "The model provider is having a server problem. Please try again in a moment."
+  if (raw.includes("connection failed") || lower.includes("timeout") || lower.includes("timed out") || lower.includes("fetch failed") || lower.includes("econnrefused") || lower.includes("enotfound"))
+    return "Couldn't reach the model provider. Check your internet connection and PROMPT_FIX_BASE_URL, then try again."
+  if (raw.includes("configured key(s) failed"))
+    return "The model request failed with every configured API key. Check your API keys, model name, and network, then try again."
+
+  const detail = raw.trim()
+  if (!detail) return "Something went wrong while revising your prompt. Please try again."
+  return `Something went wrong while revising your prompt: ${preview(detail, 180)}. Check the OpenCode log for details.`
 }
 
 /** Auth, quota, timeout, and server errors are worth trying the next key for. */
@@ -177,6 +334,7 @@ export async function revise(text: string, opts: ReviseOptions = {}): Promise<st
       if (!content?.trim()) throw new Error("the model returned an empty result")
       return restoreProtectedSafe(extractPromptContent(content), tokens)
     } catch (error) {
+      console.error(`[prompt-fix] Revision attempt ${tried} failed:`, error)
       errors.push(describeError(error))
       // A 400/404/other config error won't be fixed by another key; stop early.
       if (!isRetryable(error)) break
@@ -374,7 +532,8 @@ function findTextareas(root: unknown): TextareaLike[] {
     let children: RenderNode[] = []
     try {
       children = (node as RenderNode).getChildren?.() ?? []
-    } catch {
+    } catch (error) {
+      console.error("[prompt-fix] Failed to inspect a render-tree node while looking for the prompt box:", error)
       children = []
     }
     for (const c of children) walk(c, depth + 1)
@@ -404,17 +563,15 @@ export function writeTextareaText(ta: TextareaLike, text: string): boolean {
   try {
     ta.editBuffer.setText(text)
   } catch (e) {
-    if (typeof process !== "undefined" && process.env.DEBUG_PROMPT_FIX) {
-      console.error("[prompt-fix] writeTextareaText setText failed:", e)
-    }
+    console.error("[prompt-fix] writeTextareaText: setText failed:", e)
     return false
   }
   const current = readTextareaText(ta)
   // Be lenient with trailing whitespace differences
   if (current.trimEnd() !== text.trimEnd()) {
-    if (typeof process !== "undefined" && process.env.DEBUG_PROMPT_FIX) {
-      console.error("[prompt-fix] writeTextareaText verify failed. Expected:", JSON.stringify(text), "Got:", JSON.stringify(current))
-    }
+    console.error(
+      `[prompt-fix] writeTextareaText: verification failed. Expected: ${JSON.stringify(preview(text))} Got: ${JSON.stringify(preview(current))}`,
+    )
     return false
   }
   return true
@@ -459,9 +616,7 @@ export function writeRevisedText(ta: TextareaLike, original: string, revised: st
     typeof eb.insertText !== "function" ||
     typeof eb.setCursorByOffset !== "function"
   ) {
-    if (typeof process !== "undefined" && process.env.DEBUG_PROMPT_FIX) {
-      console.error("[prompt-fix] writeRevisedText: missing editBuffer methods, falling back to writeTextareaText")
-    }
+    console.warn("[prompt-fix] writeRevisedText: editBuffer lacks surgical edit methods; falling back to full write")
     return writeTextareaText(ta, revised)
   }
 
@@ -469,9 +624,11 @@ export function writeRevisedText(ta: TextareaLike, original: string, revised: st
   const origSegs = splitByTokens(original, tokens)
   const revSegs = splitByTokens(revised, tokens)
   if (!origSegs || !revSegs) {
-    if (typeof process !== "undefined" && process.env.DEBUG_PROMPT_FIX) {
-      console.error("[prompt-fix] writeRevisedText: splitByTokens failed. origSegs:", origSegs, "revSegs:", revSegs, "tokens:", tokens)
-    }
+    console.error("[prompt-fix] writeRevisedText: could not split text around protected tokens.", {
+      origFound: Boolean(origSegs),
+      revFound: Boolean(revSegs),
+      tokenCount: tokens.length,
+    })
     return false
   }
 
@@ -496,17 +653,15 @@ export function writeRevisedText(ta: TextareaLike, original: string, revised: st
       if (revSegs[i]) eb.insertText(revSegs[i])
     }
   } catch (e) {
-    if (typeof process !== "undefined" && process.env.DEBUG_PROMPT_FIX) {
-      console.error("[prompt-fix] writeRevisedText: editBuffer operation failed:", e)
-    }
+    console.error("[prompt-fix] writeRevisedText: editBuffer operation failed:", e)
     return false
   }
   const current = readTextareaText(ta)
   // Be lenient with trailing whitespace differences
   if (current.trimEnd() !== revised.trimEnd()) {
-    if (typeof process !== "undefined" && process.env.DEBUG_PROMPT_FIX) {
-      console.error("[prompt-fix] writeRevisedText verify failed. Expected:", JSON.stringify(revised), "Got:", JSON.stringify(current))
-    }
+    console.error(
+      `[prompt-fix] writeRevisedText: verification failed. Expected: ${JSON.stringify(preview(revised))} Got: ${JSON.stringify(preview(current))}`,
+    )
     return false
   }
   return true

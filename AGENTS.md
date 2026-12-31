@@ -36,11 +36,12 @@ AGENTS.md
 ## Code quality checks (run before every commit)
 
 ```sh
-bun test              # must pass (currently 22 tests)
+bun test              # must pass (currently 42 tests)
 ./node_modules/.bin/tsc --noEmit   # must be clean
 ```
 
 - Never commit code that fails tests or typecheck.
+- A Husky pre-commit hook (`.husky/pre-commit`) runs both `bun test` and `bun run typecheck`; install hooks with `bun install` (the `prepare` script runs `husky`).
 - Prefer surgical edits over rewrites; keep changes minimal and focused.
 - Preserve editor atomic marks: use `writeRevisedText` (segment-based) instead of `setText`/`replaceText` for writes.
 - Keep token masking fail-closed: reject missing/duplicated/reordered placeholders and unclosed tags.
@@ -55,11 +56,17 @@ Format: `MAJOR.MINOR.PATCH` in `package.json` `"version"`.
 - While `0.x.x`, the API is considered unstable.
 - Every `npm publish` requires a unique, higher version than the registry.
 - Bump the version in `package.json` before publishing; commit, push, and always create a Git tag: `git tag v<version> && git push --tags`.
-- Current version: `0.0.9`.
+- Current version: `0.1.0`.
+
+## Configuration
+
+- Plugin options live in OpenCode's default `~/.config/opencode/opencode.json` (or `.jsonc`) as a `plugins` array entry: `{ "package": "./plugins/prompt-ai-grammar-fix", "options": { ... } }`.
+- Recognized `options`: `useOpencodeBuiltin`, `model`, `temperature`, `debug`.
+- `src/core.ts` has `parseJsonc()` and `pluginOptionsFromConfig()`; `src/tui.ts` resolves `XDG_CONFIG_HOME`/`~/.config` and reads the file on each run.
 
 ## Environment variables
 
-- `PROMPT_FIX_API_KEYS` — comma-separated OpenAI-compatible API keys (required).
+- `PROMPT_FIX_API_KEYS` — comma-separated OpenAI-compatible API keys (required for the external API path).
 - `PROMPT_FIX_BASE_URL` — base URL (default `https://api.groq.com/openai/v1`).
 - `PROMPT_FIX_MODEL` — model id (default `openai/gpt-oss-20b`).
 - Never commit real keys; use placeholder `YOUR_API_KEY_HERE` in scripts.
@@ -68,7 +75,7 @@ Format: `MAJOR.MINOR.PATCH` in `package.json` `"version"`.
 
 The live plugin runs from `~/.config/opencode/plugins/prompt-ai-grammar-fix/` (OpenCode v2 loads it in place; there is no package cache). The repo `/data/data/com.termux/files/home/opencode-prompt-fix` is the dev/test copy and is kept in sync with the live plugin by copying source/docs over.
 
-- **Config changes apply instantly** — no reload/restart needed. The plugin re-reads `~/.config/opencode/prompt.ai-grammar-fix.json` on every run (`run()` in `src/tui.ts` calls `loadPluginOptions()` fresh), so just press `Ctrl+Alt+G` again.
+- **Config changes apply instantly** — no reload/restart needed. The plugin re-reads the matching `plugins` entry `options` from `~/.config/opencode/opencode.json` (or `opencode.jsonc`, honoring `XDG_CONFIG_HOME`) on every run (`run()` in `src/tui.ts` calls `loadPluginOptions()` fresh), so just press `Ctrl+Alt+G` again. When no entry exists, it falls back to the options OpenCode passes via `context.options` (e.g. from `cli.json`). The legacy `~/.config/opencode/prompt.ai-grammar-fix.json` files are no longer read.
 - **Code changes** apply with the built-in `/reload` (OpenCode v2 hot-reloads the plugin directory with cache-busted imports; v1 needs a full restart). If `/reload` does not pick up a change (older versions or the Bun sibling-module cache), use `/restart` (restarts the TUI, not Termux) or quit and reopen Termux as a last resort.
 - After changing code in the repo, copy `src/*.ts`, `package.json`, `tsconfig.json`, `README.md`, `AGENTS.md`, `install.sh`, `LICENSE`, `demo.gif`, `.gitignore` into the plugin dir (leave its `node_modules`/`bun.lock` untouched) and `/reload`. Run `bun test` and `tsc --noEmit` in the repo first.
 - Do NOT symlink the plugin dir to the repo: the repo's npm `node_modules` is missing `solid-js` that `@opencode/plugin/tui` needs at load, which breaks the plugin. The plugin dir must keep its bun-installed `node_modules`.
@@ -78,7 +85,7 @@ The live plugin runs from `~/.config/opencode/plugins/prompt-ai-grammar-fix/` (O
 - Universal installer: `bash install.sh` or `curl ... | bash`.
 - Runtime deps installed with `--production` / `--omit=dev`.
 - After edits, sync to `~/.config/opencode/plugins/prompt-ai-grammar-fix/` and run `bun install`.
-- No license file yet.
+- License: CC BY-NC 4.0 (LICENSE file present).
 
 ## Git workflow
 

@@ -2,11 +2,15 @@ import { Plugin } from "@opencode/plugin/tui"
 import type { ToastVariant, KeymapCommand } from "@opencode/plugin/tui/context"
 import type { LocationRef } from "@opencode/client"
 import { homedir } from "os"
+import { join } from "path"
 import { readFileSync, existsSync } from "fs"
 import {
   ATTACHMENT_RE,
+  describeUserError,
   findPromptTextarea,
   missingTokens,
+  parseJsonc,
+  pluginOptionsFromConfig,
   readTextareaText,
   revise,
   type GenerateFn,
@@ -15,26 +19,39 @@ import {
   type RendererLike,
   type PromptStyle,
   type ReviseOptions,
+  type PluginOptions,
 } from "./core.ts"
 
-interface PluginOptions {
-  useOpencodeBuiltin?: boolean
-  model?: string
-  temperature?: number
-  debug?: boolean
+function opencodeConfigDir(): string {
+  const xdg = process.env.XDG_CONFIG_HOME?.trim()
+  return xdg ? join(xdg, "opencode") : join(homedir(), ".config", "opencode")
 }
 
-function loadPluginOptions(): PluginOptions {
-  const paths = [
-    `${homedir()}/.config/opencode/prompt.ai-grammar-fix.json`,
-    `${homedir()}/.config/opencode/plugin/prompt.ai-grammar-fix.json`,
-  ]
-  for (const p of paths) {
+interface LoadedPluginOptions {
+  options?: PluginOptions
+  error?: { path: string; error: unknown }
+}
+
+/** Read the plugin's entry options from OpenCode's global opencode.json(c). */
+function loadPluginOptions(): LoadedPluginOptions {
+  const dir = opencodeConfigDir()
+  let firstError: { path: string; error: unknown } | undefined
+  for (const name of ["opencode.json", "opencode.jsonc"]) {
+    const p = join(dir, name)
     try {
-      if (existsSync(p)) return JSON.parse(readFileSync(p, "utf8"))
-    } catch {}
+      if (!existsSync(p)) continue
+      const options = pluginOptionsFromConfig(parseJsonc(readFileSync(p, "utf8")))
+      if (options) return { options }
+    } catch (error) {
+      if (!firstError) firstError = { path: p, error }
+      console.error(`[prompt-fix] Failed to read plugin options from ${p}:`, error)
+    }
   }
-  return {}
+  return firstError ? { error: firstError } : {}
+}
+
+function preview(text: string, max = 160): string {
+  return text.length > max ? `${text.slice(0, max)}...` : text
 }
 
 const STYLE_LABELS: Record<PromptStyle, string> = {
@@ -109,49 +126,70 @@ export default Plugin.define({
     // immediately with no /reload or restart.
     async function run(style: PromptStyle = "fix", input?: string) {
       if (busy) return
-      const ta = findPromptTextarea(context.renderer as unknown as RendererLike)
-      if (!ta)
-        return toast(
-          "Couldn't find the prompt box. Focus the prompt first (not a dialog or the palette), then try again.",
-          "error",
-        )
-
-      const textareaBefore = readTextareaText(ta)
-      // Strip any slash command prefix from the textarea content so only the draft remains.
-      const draftFromTextarea = textareaBefore.replace(/\/prompt(?::\w+)?\s*/gi, "").trim()
-
-      // Slash commands pass their raw text after the command name as `input`.
-      // OpenCode clears the textarea before dispatching, so `input` is the draft.
-      const draft = input?.trim() || draftFromTextarea
-      if (!draft.trim()) return toast("Your draft is empty, so there's nothing to tidy up yet.")
-      if (ATTACHMENT_RE.test(draft))
-        return toast("Looks like there's a paste or attachment in there. I left your draft alone so nothing gets lost.", "error")
-
-      // Re-read config from disk every run so edits apply immediately (no reload).
-      const effectiveOptions: PluginOptions = { ...loadPluginOptions(), ...(context.options as PluginOptions) }
-
       busy = true
-      const useBuiltin = effectiveOptions.useOpencodeBuiltin === true
-      const optModel = effectiveOptions.model
-      const debug = effectiveOptions.debug === true
-
-      // Debug: show what options are actually loaded
-      if (debug) {
-        context.ui.toast.show({ 
-          message: `[debug] options: ${JSON.stringify(effectiveOptions)}`, 
-          variant: "info" 
-        })
-      }
-
-      const modelInfo = useBuiltin
-        ? `opencode/${optModel ?? "default"}`
-        : `groq/${optModel ?? process.env.PROMPT_FIX_MODEL ?? "openai/gpt-oss-20b"}`
-      toast(`Working on your prompt (${style}) via ${modelInfo}${debug ? " [debug]" : ""}...`)
       try {
+        const ta = findPromptTextarea(context.renderer as unknown as RendererLike)
+        if (!ta) {
+          console.error("[prompt-fix] Prompt textarea not found in the renderer tree.")
+          return toast(
+            "Couldn't find the prompt box. Focus the prompt first (not a dialog or the palette), then try again.",
+            "error",
+          )
+        }
+
+        const textareaBefore = readTextareaText(ta)
+        // Strip any slash command prefix from the textarea content so only the draft remains.
+        const draftFromTextarea = textareaBefore.replace(/\/prompt(?::\w+)?\s*/gi, "").trim()
+
+        // Slash commands pass their raw text after the command name as `input`.
+        // OpenCode clears the textarea before dispatching, so `input` is the draft.
+        const draft = input?.trim() || draftFromTextarea
+        if (!draft.trim()) return toast("Your draft is empty, so there's nothing to tidy up yet.")
+        if (ATTACHMENT_RE.test(draft)) {
+          console.warn("[prompt-fix] Draft contains a paste/attachment marker; leaving it unchanged.")
+          return toast(
+            "Looks like there's a paste or attachment in there. I left your draft alone so nothing gets lost.",
+            "error",
+          )
+        }
+
+        // Re-read opencode.json on every run so config edits apply immediately
+        // (no reload). File options override, with context.options as fallback.
+        const loaded = loadPluginOptions()
+        if (loaded.error)
+          toast(
+            `Couldn't read your OpenCode config at ${loaded.error.path}, so I'm using default options. Check that the file is readable and contains valid JSON.`,
+            "warning",
+          )
+        const effectiveOptions: PluginOptions = {
+          ...(context.options as PluginOptions),
+          ...(loaded.options ?? {}),
+        }
+
+        const useBuiltin = effectiveOptions.useOpencodeBuiltin === true
+        const optModel = effectiveOptions.model
+        const debug = effectiveOptions.debug === true
+
+        // Debug: show what options are actually loaded
+        if (debug) {
+          context.ui.toast.show({
+            message: `[debug] options: ${JSON.stringify(effectiveOptions)}`,
+            variant: "info",
+          })
+        }
+
+        const modelInfo = useBuiltin
+          ? `opencode/${optModel ?? "default"}`
+          : `groq/${optModel ?? process.env.PROMPT_FIX_MODEL ?? "openai/gpt-oss-20b"}`
+        toast(`Working on your prompt (${style})${debug ? ` via ${modelInfo} [debug]` : ""}...`)
+
         let generate: GenerateFn | undefined
         if (useBuiltin) {
           const gen = context.client.experimental.generate
           if (typeof gen?.text !== "function") {
+            console.error(
+              "[prompt-fix] OpenCode built-in generation is unavailable: context.client.experimental.generate.text is not a function.",
+            )
             return toast(
               "OpenCode built-in models aren't available in this host version. Upgrade OpenCode or unset useOpencodeBuiltin.",
               "error",
@@ -165,10 +203,20 @@ export default Plugin.define({
           }
         }
 
-        const sessionContext = await buildSessionContext({
-          location: context.location,
-          data: context.data,
-        })
+        let sessionContext = ""
+        try {
+          sessionContext = await buildSessionContext({
+            location: context.location,
+            data: context.data,
+          })
+        } catch (error) {
+          console.error("[prompt-fix] Failed to build session context; continuing without it:", error)
+          toast(
+            "Couldn't read this session's history, so I'm revising your prompt without that context.",
+            "warning",
+          )
+        }
+
         const result = await revise(draft, {
           generate,
           model: typeof optModel === "string" ? optModel : undefined,
@@ -179,12 +227,19 @@ export default Plugin.define({
 
         const textareaAfter = readTextareaText(ta)
         const textareaDraft = textareaAfter.replace(/\/prompt(?::\w+)?\s*/gi, "").trim()
-        if (textareaDraft !== draftFromTextarea)
+        if (textareaDraft !== draftFromTextarea) {
+          console.warn("[prompt-fix] Draft changed while revising; discarding result.")
           return toast("Your draft changed while I was working, so I tossed that result.", "warning")
+        }
 
         const missing = missingTokens(draft, result)
-        if (missing.length > 0)
-          return toast(`That result came back missing something (${missing.join(", ").slice(0, 120)}), so I kept your original draft.`, "error")
+        if (missing.length > 0) {
+          console.error("[prompt-fix] Model reply is missing protected tokens:", missing)
+          return toast(
+            `The model's reply was missing some protected text (${missing.join(", ").slice(0, 120)}), so I kept your original draft. Please try again.`,
+            "error",
+          )
+        }
 
         if (result === draft) return toast("Your prompt already reads fine, so I didn't change anything.", "info")
         // Slash-command input: textarea was cleared, replace it wholesale.
@@ -201,14 +256,19 @@ export default Plugin.define({
         }
         if (!written) {
           const actual = readTextareaText(ta)
+          console.error(`[prompt-fix] Failed to write revised text (${writeError}).`, {
+            expected: preview(result),
+            actual: preview(actual),
+          })
           return toast(
-            `Couldn't put the revised text back (${writeError}). Expected: ${JSON.stringify(result).slice(0, 80)}... Actual: ${JSON.stringify(actual).slice(0, 80)}...`,
+            `Couldn't put the revised text back in the prompt box${debug ? ` (${writeError})` : ""}. Check your draft before trying again.`,
             "error",
           )
         }
-        toast(`Done via ${modelInfo}. Give it a read before you hit Enter.`, "success")
-      } catch (e) {
-        toast(e instanceof Error ? e.message : String(e), "error")
+        toast(`${debug ? `Done via ${modelInfo}. ` : "Done. "}Give it a read before you hit Enter.`, "success")
+      } catch (error) {
+        console.error("[prompt-fix] Failed to revise prompt:", error)
+        toast(describeUserError(error), "error")
       } finally {
         busy = false
       }

@@ -2,11 +2,14 @@ import { describe, expect, test } from "bun:test"
 import {
   ATTACHMENT_RE,
   cleanOutput,
+  describeUserError,
   extractPromptContent,
   findPromptTextarea,
   missingTokens,
   maskProtected,
   parseApiKeys,
+  parseJsonc,
+  pluginOptionsFromConfig,
   protectedTokens,
   readTextareaText,
   restoreProtected,
@@ -284,6 +287,109 @@ describe("rigid-token masking (tag/slash/@file)", () => {
     const { masked, tokens } = maskProtected("pick and/or either one")
     expect(tokens).toEqual([])
     expect(masked).toBe("pick and/or either one")
+  })
+})
+
+describe("opencode.json config", () => {
+  test("parseJsonc handles comments, trailing commas, URLs, and BOM", () => {
+    const text =
+      '\uFEFF{\n  // line comment\n  "url": "https://example.com/a//b",\n  /* block comment */\n  "items": [1, 2,],\n}'
+    expect(parseJsonc(text)).toEqual({ url: "https://example.com/a//b", items: [1, 2] })
+  })
+
+  test("extracts options from the plugin entry in opencode.json", () => {
+    const config = {
+      plugins: [
+        "other-plugin",
+        { package: "other-plugin", options: { x: 1 } },
+        {
+          package: "prompt.ai-grammar-fix",
+          options: { useOpencodeBuiltin: true, model: "big-pickle", temperature: 0.3, debug: false },
+        },
+      ],
+    }
+    expect(pluginOptionsFromConfig(config)).toEqual({
+      useOpencodeBuiltin: true,
+      model: "big-pickle",
+      temperature: 0.3,
+      debug: false,
+    })
+  })
+
+  test("matches versioned package and local plugin path entries", () => {
+    expect(
+      pluginOptionsFromConfig({
+        plugins: [{ package: "prompt.ai-grammar-fix@0.1.0", options: { debug: true } }],
+      }),
+    ).toEqual({ debug: true })
+    expect(
+      pluginOptionsFromConfig({
+        plugins: [
+          { package: "./plugins/prompt-ai-grammar-fix", options: { model: "nvidia/nemotron-3-ultra" } },
+        ],
+      }),
+    ).toEqual({ model: "nvidia/nemotron-3-ultra" })
+    expect(
+      pluginOptionsFromConfig({
+        plugin: [{ package: "prompt.ai-grammar-fix", options: { debug: true } }],
+      }),
+    ).toEqual({ debug: true })
+  })
+
+  test("returns undefined when no matching entry has options", () => {
+    expect(pluginOptionsFromConfig({ plugins: ["prompt.ai-grammar-fix"] })).toBeUndefined()
+    expect(pluginOptionsFromConfig({ plugins: [{ package: "other-plugin", options: { x: 1 } }] })).toBeUndefined()
+    expect(pluginOptionsFromConfig({ plugins: [{ package: "prompt.ai-grammar-fix", options: [] }] })).toBeUndefined()
+    expect(pluginOptionsFromConfig({})).toBeUndefined()
+    expect(pluginOptionsFromConfig(null)).toBeUndefined()
+  })
+})
+
+describe("describeUserError", () => {
+  test("maps missing API key and missing built-in path to actionable advice", () => {
+    expect(
+      describeUserError(new Error("PROMPT_FIX_API_KEYS isn't set. Add one or more keys.")),
+    ).toContain("useOpencodeBuiltin: true")
+  })
+
+  test("maps provider failures to plain-language messages", () => {
+    expect(describeUserError(new Error("All 2 configured key(s) failed: HTTP 401: bad key"))).toContain(
+      "rejected your API key",
+    )
+    expect(describeUserError(new Error("All 1 configured key(s) failed: HTTP 429: slow down"))).toContain(
+      "rate-limiting",
+    )
+    expect(describeUserError(new Error("All 1 configured key(s) failed: connection failed"))).toContain(
+      "Couldn't reach the model provider",
+    )
+    expect(describeUserError(new Error("All 1 configured key(s) failed: HTTP 503: down"))).toContain(
+      "server problem",
+    )
+    expect(describeUserError(new Error("All 1 configured key(s) failed: HTTP 404: no model"))).toContain(
+      "model name",
+    )
+  })
+
+  test("maps protected-token and empty-result errors before generic key failures", () => {
+    expect(
+      describeUserError(
+        new Error("All 1 configured key(s) failed: A protected token is missing from the result: @tui.ts"),
+      ),
+    ).toContain("kept your original draft")
+    expect(
+      describeUserError(new Error("All 1 configured key(s) failed: the model returned an empty result")),
+    ).toContain("empty reply")
+    expect(describeUserError(new Error("Found an unterminated <skill> tag, so I won't revise this draft."))).toContain(
+      "unclosed <skill>",
+    )
+  })
+
+  test("falls back cleanly for unknown errors and empty values", () => {
+    expect(describeUserError(new Error("weird internal failure"))).toContain(
+      "Something went wrong while revising your prompt",
+    )
+    expect(describeUserError("")).toContain("Something went wrong")
+    expect(describeUserError(undefined)).toContain("Something went wrong")
   })
 })
 

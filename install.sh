@@ -125,20 +125,65 @@ else
 fi
 
 # ---------- plugin config (OpenCode built-in models) ----------
-step 5.5 "$TOTAL" "Creating plugin config for OpenCode built-in models"
-PLUGIN_CONFIG_DIR="$HOME/.config/opencode"
-PLUGIN_CONFIG_FILE="$PLUGIN_CONFIG_DIR/prompt-ai-grammar-fix.json"
-mkdir -p "$PLUGIN_CONFIG_DIR"
-if [ ! -f "$PLUGIN_CONFIG_FILE" ]; then
-  cat > "$PLUGIN_CONFIG_FILE" <<'EOF'
-{
-  "useOpencodeBuiltin": true,
-  "model": "big-pickle"
-}
-EOF
-  ok "Plugin config created: $PLUGIN_CONFIG_FILE"
+step 5.5 "$TOTAL" "Registering plugin options in opencode.json"
+OPENCODE_CONFIG_DIR="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
+OPENCODE_JSON="${OPENCODE_JSON:-$OPENCODE_CONFIG_DIR/opencode.json}"
+mkdir -p "$(dirname "$OPENCODE_JSON")"
+[ -f "$OPENCODE_JSON" ] || printf '{\n  "$schema": "https://opencode.ai/config.json"\n}\n' > "$OPENCODE_JSON"
+
+PLUGIN_CONFIG_JS='
+  const fs = require("fs");
+  const path = require("path");
+  const p = process.env.OPENCODE_JSON;
+  const dir = path.dirname(p);
+  let config;
+  try {
+    config = JSON.parse(fs.readFileSync(p, "utf8"));
+  } catch (e) {
+    process.stdout.write("parse-error");
+    process.exit(0);
+  }
+  if (!config || typeof config !== "object" || Array.isArray(config)) config = {};
+  const rel = path.relative(dir, process.env.PLUGIN_DIR).split(path.sep).join("/");
+  const target = path.isAbsolute(rel) || rel.startsWith("..") ? process.env.PLUGIN_DIR : "./" + rel;
+  const plugins = Array.isArray(config.plugins) ? config.plugins : (config.plugins = []);
+  const name = "prompt.ai-grammar-fix";
+  const isOurs = (pkg) => {
+    if (typeof pkg !== "string") return false;
+    const clean = pkg.replace(/\\/g, "/").replace(/\/+$/, "");
+    const base = clean.slice(clean.lastIndexOf("/") + 1);
+    return pkg === target || pkg === name || pkg.startsWith(name + "@") || base === "prompt-ai-grammar-fix" || base === name;
+  };
+  const index = plugins.findIndex((entry) => typeof entry === "string" ? isOurs(entry) : entry && typeof entry === "object" && isOurs(entry.package));
+  if (index === -1) {
+    plugins.push({ package: target, options: { useOpencodeBuiltin: true, model: "big-pickle" } });
+  } else if (typeof plugins[index] === "string") {
+    plugins[index] = { package: plugins[index], options: { useOpencodeBuiltin: true, model: "big-pickle" } };
+  } else if (!plugins[index].options || typeof plugins[index].options !== "object" || Array.isArray(plugins[index].options)) {
+    plugins[index].options = { useOpencodeBuiltin: true, model: "big-pickle" };
+  } else {
+    process.stdout.write("exists");
+    process.exit(0);
+  }
+  fs.writeFileSync(p, JSON.stringify(config, null, 2) + "\n");
+  process.stdout.write("updated");
+'
+
+CONFIG_RESULT=""
+if command -v bun >/dev/null 2>&1; then
+  CONFIG_RESULT="$(OPENCODE_JSON="$OPENCODE_JSON" PLUGIN_DIR="$PLUGIN_DIR" bun -e "$PLUGIN_CONFIG_JS" 2>/dev/null || true)"
+elif command -v node >/dev/null 2>&1; then
+  CONFIG_RESULT="$(OPENCODE_JSON="$OPENCODE_JSON" PLUGIN_DIR="$PLUGIN_DIR" node -e "$PLUGIN_CONFIG_JS" 2>/dev/null || true)"
 else
-  warn "Plugin config already exists at $PLUGIN_CONFIG_FILE; left untouched."
+  warn "No JS runtime to edit opencode.json; add the plugin entry manually (see README)."
+fi
+case "$CONFIG_RESULT" in
+  updated) ok "Plugin entry added to: $OPENCODE_JSON" ;;
+  exists) warn "Plugin entry already present in $OPENCODE_JSON; left options untouched." ;;
+  parse-error) warn "Could not parse $OPENCODE_JSON; add the plugins entry manually (see README)." ;;
+esac
+if [ -f "$OPENCODE_CONFIG_DIR/prompt.ai-grammar-fix.json" ] || [ -f "$OPENCODE_CONFIG_DIR/prompt-ai-grammar-fix.json" ]; then
+  warn "Legacy plugin config file found in $OPENCODE_CONFIG_DIR; it is no longer read (move options to $OPENCODE_JSON)."
 fi
 
 # ---------- finish ----------
@@ -148,6 +193,6 @@ printf "  ${BOLD}1.${RESET} Open ${YELLOW}%s${RESET} and replace ${YELLOW}YOUR_A
 printf "  ${BOLD}2.${RESET} Run: ${CYAN}source %s${RESET}\n" "$RC_FILE"
 printf "  ${BOLD}3.${RESET} In OpenCode TUI, run: ${CYAN}/reload${RESET}\n"
 printf "  ${BOLD}4.${RESET} Type a draft, press ${CYAN}Ctrl+Alt+G${RESET}, review, then Enter.\n"
-printf "\n  ${DIM}Uses OpenCode built-in models by default (no API key needed). Edit %s to change model or disable.${RESET}\n\n" "$PLUGIN_CONFIG_FILE"
+printf "\n  ${DIM}Uses OpenCode built-in models by default (no API key needed). Edit %s to change options or disable.${RESET}\n\n" "$OPENCODE_JSON"
 ok "Installed to $PLUGIN_DIR"
 printf "\n${GREEN}${BOLD}Done.${RESET}\n"
