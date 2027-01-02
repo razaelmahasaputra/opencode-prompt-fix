@@ -84,41 +84,72 @@ export interface PluginOptions {
 /** How long Ctrl+Alt+G waits for a follow-up shortcut key before running the grammar fix. */
 export const MODEL_SHORTCUT_DELAY_MS = 2000
 
+/**
+ * Retry delays (ms) for transient built-in-path ModelNotFoundError. OpenCode
+ * loads each folder's model list asynchronously when its location boots, so
+ * the first generate call after startup (or after switching folders) can 404
+ * while the registry is still loading. Observed window: ~2.5s; a cold start
+ * with many MCP servers can take ~5s.
+ */
+export const MODEL_NOT_FOUND_RETRY_DELAYS_MS = [1000, 2000, 3000]
+
 /** Minimal key-press shape needed to recognize the follow-up shortcut keys. */
+// Mirrors opentui's real key event (verified against the host's bundled
+// KeyHandler): modifiers are ctrl/meta/shift/option/super/hyper — there is no
+// `alt` field (macOS Option arrives as `option`), and no target/focus info.
 export interface ShortcutKeyEvent {
   name?: string
   ctrl?: boolean
   meta?: boolean
   super?: boolean
   shift?: boolean
+  option?: boolean
+  hyper?: boolean
   preventDefault?: () => void
   stopPropagation?: () => void
 }
 
-export type ShortcutAction = "stats" | "model"
+/** What a follow-up key inside the Ctrl+Alt+G action window does. */
+export type LeaderAction =
+  | { kind: "style"; style: PromptStyle }
+  | { kind: "stats" }
+  | { kind: "model" }
+
+/**
+ * The action window's letter map: F fix, R revised, T technical, H humanized,
+ * Y typo (T is taken by technical), S stats, M model info.
+ */
+export const LEADER_KEY_ACTIONS: Readonly<Record<string, LeaderAction>> = {
+  f: { kind: "style", style: "fix" },
+  r: { kind: "style", style: "revised" },
+  t: { kind: "style", style: "technical" },
+  h: { kind: "style", style: "humanized" },
+  y: { kind: "style", style: "typo" },
+  s: { kind: "stats" },
+  m: { kind: "model" },
+}
+
+/**
+ * Minimum gap between the chord and a follow-up key for it to count as a
+ * deliberate press. Continuous typing resumes within ~50-150ms per key; a
+ * human reacting to the hint takes 200ms+. Anything faster is treated as
+ * typing and passes through to the draft.
+ */
+export const FOLLOWUP_MIN_DELAY_MS = 250
 
 /** True when a key press is a plain key (Shift allowed) with no command modifiers. */
 export function isPlainKey(event: ShortcutKeyEvent | undefined, key: string): boolean {
   if (!event) return false
-  if (event.ctrl || event.meta || event.super) return false
+  if (event.ctrl || event.meta || event.super || event.option || event.hyper) return false
   return (event.name ?? "").toLowerCase() === key.toLowerCase()
 }
 
-/** True when a key press is a plain S used to open the stats modal. */
-export function isStatsShortcutKey(event: ShortcutKeyEvent | undefined): boolean {
-  return isPlainKey(event, "s")
-}
-
-/** True when a key press is a plain M used to open the model info modal. */
-export function isModelShortcutKey(event: ShortcutKeyEvent | undefined): boolean {
-  return isPlainKey(event, "m")
-}
-
-/** Map a follow-up key press to the modal it opens. */
-export function shortcutActionForKey(event: ShortcutKeyEvent | undefined): ShortcutAction | undefined {
-  if (isStatsShortcutKey(event)) return "stats"
-  if (isModelShortcutKey(event)) return "model"
-  return undefined
+/** Map a plain follow-up key press to its window action; modified/unknown keys get undefined. */
+export function leaderActionForKey(event: ShortcutKeyEvent | undefined): LeaderAction | undefined {
+  if (!event) return undefined
+  if (event.ctrl || event.meta || event.super || event.option || event.hyper) return undefined
+  const name = (event.name ?? "").toLowerCase()
+  return Object.prototype.hasOwnProperty.call(LEADER_KEY_ACTIONS, name) ? LEADER_KEY_ACTIONS[name] : undefined
 }
 
 /** Selected host model shape exposed by OpenCode's TUI UI model API. */
@@ -314,9 +345,12 @@ export interface PluginStats {
   tokens: number
 }
 
-/** Today's date in local YYYY-MM-DD form. */
+/** Today's date in local YYYY-MM-DD form (local calendar day, not UTC). */
 export function todayDate(): string {
-  return new Date().toISOString().slice(0, 10)
+  const now = new Date()
+  const month = String(now.getMonth() + 1).padStart(2, "0")
+  const day = String(now.getDate()).padStart(2, "0")
+  return `${now.getFullYear()}-${month}-${day}`
 }
 
 /** Reset counters to zero when the stored day differs from today. */
@@ -485,7 +519,7 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function preview(text: string, max = 120): string {
+export function preview(text: string, max = 120): string {
   return text.length > max ? `${text.slice(0, max)}...` : text
 }
 
@@ -501,6 +535,8 @@ export function describeUserError(error: unknown): string {
     return "No API key is configured. Add PROMPT_FIX_API_KEYS to your shell profile, or set useOpencodeBuiltin: true in opencode.json."
   if (raw.includes("unterminated <"))
     return "Your draft has an unclosed <skill>, <file>, or <agent> tag. Close it first, then try again."
+  if (raw.includes("literal __PROMPT_TOKEN_"))
+    return "Your draft contains text that looks like one of the plugin's internal placeholders. Rephrase or remove that part, then try again."
   if (raw.includes("protected token is missing"))
     return "The model's reply left out some protected text (like a mention, command, or code), so I kept your original draft. Please try again."
   if (raw.includes("protected token appears twice"))
@@ -521,6 +557,11 @@ export function describeUserError(error: unknown): string {
     return "Couldn't reach the model provider. Check your internet connection and PROMPT_FIX_BASE_URL, then try again."
   if (raw.includes("configured key(s) failed"))
     return "The model request failed with every configured API key. Check your API keys, model name, and network, then try again."
+  // Gated on the same predicate the retry loop uses, so the "retrying didn't
+  // help" claim is only shown when retries actually ran (built-in path), and
+  // name-tagged errors with an innocuous message still get this toast.
+  if (isModelNotReadyError(error))
+    return "OpenCode hasn't loaded that model yet, and retrying for a few seconds didn't help. Its model list was probably still loading, or the model name in opencode.json is wrong. Wait a moment and try again, or check the model name."
 
   const detail = raw.trim()
   if (!detail) return "Something went wrong while revising your prompt. Please try again."
@@ -535,8 +576,58 @@ function isRetryable(error: unknown): boolean {
   return error instanceof APIConnectionError || error instanceof APIConnectionTimeoutError
 }
 
-/** Paste/attachment markers. If we see one, we leave the draft alone rather than lose it. */
-export const ATTACHMENT_RE = /\[(Pasted|Image|File|SVG|PDF)/i
+/**
+ * True when OpenCode rejected the generation because the model is not in its
+ * registry yet. The host loads each folder's model list asynchronously at
+ * startup, so this is usually transient: a short retry succeeds. The client
+ * SDK surfaces the server's ModelNotFoundError as an Error whose name (taken
+ * from the response body's tag) contains "ModelNotFoundError" and whose
+ * message starts with "Model not found: <provider>/<model>".
+ */
+export function isModelNotReadyError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false
+  const candidate = error as { name?: unknown; message?: unknown }
+  if (typeof candidate.name === "string" && candidate.name.includes("ModelNotFoundError")) return true
+  const message = typeof candidate.message === "string" ? candidate.message : ""
+  return /model not found/i.test(message)
+}
+
+/**
+ * Paste/attachment markers, matched with marker syntax: the keyword followed by
+ * whitespace + content (`[Image 1]`, `[Pasted ~12 lines]`) or a colon
+ * (`[SVG: logo.svg]`) — the shapes OpenCode actually inserts. Bare bracketed
+ * words like "[File]" in prose don't match. If we see a real marker, we leave
+ * the draft alone rather than lose it.
+ */
+export const ATTACHMENT_RE = /\[(Pasted|Image|File|SVG|PDF)(\s+[^\]\n]+|:)/i
+
+export interface StrippedDraft {
+  /** Draft text with a leading /prompt[:style] prefix removed, if present. */
+  draft: string
+  /** True when a leading prefix was removed; surgical offset writes are unsafe then. */
+  strippedPrefix: boolean
+}
+
+/**
+ * Matches a /prompt[:style] slash-command prefix at the very start of the text.
+ * Anchored and boundary-guarded so "/prompt" appearing later in a draft — or a
+ * longer command like "/promptify" or "/prompt-fix" — is never touched.
+ */
+const SLASH_PREFIX_RE = /^\/prompt(?::\w+)?(?![\w-])(?:\s+|$)/i
+
+/**
+ * Strip a leading /prompt[:style] prefix from textarea content. OpenCode clears
+ * the textarea before dispatching slash commands, so a prefix here means the
+ * user typed the command as text and pressed the shortcut instead of Enter.
+ * Returns the draft and whether a prefix was removed; callers must fall back to
+ * a full-buffer write when it was, because the draft no longer matches the
+ * buffer offsets a surgical write depends on.
+ */
+export function stripSlashPrefix(text: string): StrippedDraft {
+  const match = SLASH_PREFIX_RE.exec(text)
+  if (!match) return { draft: text.trim(), strippedPrefix: false }
+  return { draft: text.slice(match[0].length).trim(), strippedPrefix: true }
+}
 
 export async function revise(text: string, opts: ReviseOptions = {}): Promise<string> {
   const style = opts.style ?? "fix"
@@ -550,6 +641,7 @@ export async function revise(text: string, opts: ReviseOptions = {}): Promise<st
   // masking (e.g. "</ draft>") get neutralized right after.
   assertTagsClosed(text)
   const { masked: maskedRaw, tokens } = maskProtected(text)
+  assertNoPlaceholderCollision(text, tokens)
   const masked = maskedRaw.replace(/<\s*\/\s*draft\s*>/gi, "< /draft>")
 
   const messages = [
@@ -673,8 +765,14 @@ const PROTECTED_PATTERNS: RegExp[] = [
   /\[[^\]\n]+\]\([^)\n]+\)/g, // whole markdown link
   /<\/?[A-Za-z][^>\n]*>/g, // XML/HTML/skill tags: <skill ...>, </skill>
   /\[[^\]\n]+\]/g, // bracket tags: [skill], [Image 1]
-  /@[A-Za-z0-9_\-./:#]+/g, // file/skill mentions: @src/tui.ts, @skill:name
-  /(^|[\s(])(\/[A-Za-z][\w.:-]*(?:\/[\w.\-:]+)*)/g, // slash commands / absolute paths: /commit, /agent:review
+  // file/skill mentions: @src/tui.ts, @skill:name. The @ must start the text or
+  // follow whitespace/quote/bracket, so email addresses (foo@bar.com) stay editable.
+  // Group 2 includes the @ itself — that's the protected token.
+  /(^|[\s([\"'])(@[A-Za-z0-9_\-./:#]+)/g,
+  // slash commands / absolute paths: /commit, /agent:review. Dots are excluded so
+  // sentence punctuation after a command isn't swallowed into a protected token;
+  // a path with dots in a segment is still fail-closed via the restore guards.
+  /(^|[\s(])(\/[A-Za-z][\w:-]*(?:\/[\w\-:]+)*)/g,
 ]
 
 const TOKEN_PREFIX = "__PROMPT_TOKEN_"
@@ -716,6 +814,20 @@ function assertTagsClosed(text: string): void {
     const nl = rest.indexOf("\n")
     if (gt === -1 || (nl !== -1 && nl < gt))
       throw new Error(`Found an unterminated <${m[1].toLowerCase()}> tag, so I won't revise this draft.`)
+  }
+}
+
+/**
+ * Fail closed when the draft itself contains a literal __PROMPT_TOKEN_N__ whose
+ * index collides with a masked token: the model would see two identical
+ * placeholders it can't tell apart, and the dedupe fallback would then drop
+ * real content. Refuse instead. Literals with an index beyond the token count
+ * can't collide and are left alone.
+ */
+export function assertNoPlaceholderCollision(text: string, tokens: string[]): void {
+  for (let i = 0; i < tokens.length; i++) {
+    if (text.includes(TOKEN_PREFIX + i + "__"))
+      throw new Error(`Found a literal ${TOKEN_PREFIX}${i}__ placeholder in the draft, so I won't revise it.`)
   }
 }
 
@@ -826,8 +938,18 @@ export function readTextareaText(ta: TextareaLike): string {
   return ta.plainText ? ta.plainText : ta.editBuffer.getText()
 }
 
-/** Write + verify by reading back. */
+/** Best-effort buffer restore after a failed write; never throws. */
+function restoreBuffer(ta: TextareaLike, backup: string): void {
+  try {
+    ta.editBuffer.setText(backup)
+  } catch (error) {
+    console.error("[prompt-fix] Failed to restore the previous draft text:", error)
+  }
+}
+
+/** Write + verify by reading back; restores the previous text if verification fails. */
 export function writeTextareaText(ta: TextareaLike, text: string): boolean {
+  const backup = readTextareaText(ta)
   try {
     ta.editBuffer.setText(text)
   } catch (e) {
@@ -840,6 +962,7 @@ export function writeTextareaText(ta: TextareaLike, text: string): boolean {
     console.error(
       `[prompt-fix] writeTextareaText: verification failed. Expected: ${JSON.stringify(preview(text))} Got: ${JSON.stringify(preview(current))}`,
     )
+    restoreBuffer(ta, backup)
     return false
   }
   return true
@@ -858,6 +981,12 @@ function splitByTokens(text: string, tokens: string[]): string[] | null {
   return segments
 }
 
+/**
+ * Convert a text offset to row/column. Assumes LF-only lines and UTF-16
+ * code-unit columns, matching the host edit buffer's conventions. If the host
+ * ever counts columns differently (code points/cells), the surgical edits would
+ * miss and writeRevisedText's readback verification fails closed.
+ */
 function offsetToRowCol(text: string, offset: number): { row: number; col: number } {
   let row = 0
   let lineStart = 0
@@ -875,7 +1004,10 @@ function offsetToRowCol(text: string, offset: number): { row: number; col: numbe
  * buffer (setText/replaceText) destroys the editor's atomic marks, which is
  * what turns skill/file/agent chips into plain text — so only the plain
  * segments between tokens are replaced, last segment first so earlier
- * offsets stay valid while we work.
+ * offsets stay valid while we work. If an edit or the readback verification
+ * fails, the previous text is restored via a full-buffer write: the draft
+ * content comes back intact (atomic marks are lost, but a half-edited draft
+ * would be worse).
  */
 export function writeRevisedText(ta: TextareaLike, original: string, revised: string): boolean {
   const eb = ta.editBuffer
@@ -907,6 +1039,7 @@ export function writeRevisedText(ta: TextareaLike, original: string, revised: st
     acc += origSegs[i].length + (tokens[i]?.length ?? 0)
   }
 
+  const backup = readTextareaText(ta)
   try {
     for (let i = origSegs.length - 1; i >= 0; i--) {
       if (origSegs[i] === revSegs[i]) continue
@@ -922,6 +1055,7 @@ export function writeRevisedText(ta: TextareaLike, original: string, revised: st
     }
   } catch (e) {
     console.error("[prompt-fix] writeRevisedText: editBuffer operation failed:", e)
+    restoreBuffer(ta, backup)
     return false
   }
   const current = readTextareaText(ta)
@@ -930,6 +1064,7 @@ export function writeRevisedText(ta: TextareaLike, original: string, revised: st
     console.error(
       `[prompt-fix] writeRevisedText: verification failed. Expected: ${JSON.stringify(preview(revised))} Got: ${JSON.stringify(preview(current))}`,
     )
+    restoreBuffer(ta, backup)
     return false
   }
   return true

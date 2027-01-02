@@ -11,20 +11,25 @@ import {
   findPromptTextarea,
   formatModelInfo,
   formatPluginStatsDisplay,
+  FOLLOWUP_MIN_DELAY_MS,
+  isModelNotReadyError,
   isPlainKey,
   missingTokens,
+  MODEL_NOT_FOUND_RETRY_DELAYS_MS,
   PluginStats,
-  resetStatsIfNewDay,
+  preview,
   todayDate,
   estimateTokens,
   MODEL_SHORTCUT_DELAY_MS,
+  parseApiKeys,
   parseJsonc,
   pickProviderApiKey,
   pluginOptionsFromConfig,
   readTextareaText,
   resolveModelInfo,
   revise,
-  shortcutActionForKey,
+  leaderActionForKey,
+  stripSlashPrefix,
   type CredentialLike,
   type GenerateFn,
   writeRevisedText,
@@ -51,23 +56,25 @@ interface LoadedPluginOptions {
 function loadPluginOptions(): LoadedPluginOptions {
   const dir = opencodeConfigDir()
   let firstError: { path: string; error: unknown } | undefined
+  let options: PluginOptions | undefined
   for (const name of ["opencode.json", "opencode.jsonc"]) {
     const p = join(dir, name)
     try {
       if (!existsSync(p)) continue
-      const options = pluginOptionsFromConfig(parseJsonc(readFileSync(p, "utf8")))
-      if (options) return { options }
+      const parsed = pluginOptionsFromConfig(parseJsonc(readFileSync(p, "utf8")))
+      // Keep the first successful entry, but don't drop the error from an
+      // earlier unreadable file: callers warn about it while using these options.
+      if (parsed && !options) options = parsed
     } catch (error) {
       if (!firstError) firstError = { path: p, error }
       console.error(`[prompt-fix] Failed to read plugin options from ${p}:`, error)
     }
   }
+  if (options) return firstError ? { options, error: firstError } : { options }
   return firstError ? { error: firstError } : {}
 }
 
-function preview(text: string, max = 160): string {
-  return text.length > max ? `${text.slice(0, max)}...` : text
-}
+
 
 const STYLE_LABELS: Record<PromptStyle, string> = {
   fix: "Fix prompt grammar",
@@ -155,12 +162,20 @@ export default Plugin.define({
   id: "prompt.ai-grammar-fix",
   setup(context) {
     let busy = false
+    // Set on teardown: in-flight work (e.g. a model-not-found retry) must stop
+    // quietly instead of toast/write against a dead context after /reload.
+    let disposed = false
     let pendingShortcutFix: ReturnType<typeof setTimeout> | undefined
+    // Draft snapshot and chord timestamp taken when the action window opens:
+    // follow-up letters are only treated as commands when the draft is
+    // untouched and enough time has passed to be a reaction, not typing.
+    let shortcutSnapshot: string | undefined
+    let shortcutChordAt = 0
     let activeCopySession: { apiKey?: string } | undefined
     const toast = (message: string, variant: ToastVariant = "info") =>
       context.ui.toast.show({ message, variant })
 
-    let pluginStats: any = { date: todayDate(), prompts: 0, grammarFixes: 0, tokens: 0 }
+    let pluginStats: PluginStats = { date: todayDate(), prompts: 0, grammarFixes: 0, tokens: 0 }
     let setPluginStats: (mutation: (draft: PluginStats) => void) => Promise<void> = async () => {}
     try {
       const store = context.storage?.store?.("prompt-fix.stats", {
@@ -207,6 +222,14 @@ export default Plugin.define({
 
     async function resolveModelInfoWithKey(options: PluginOptions, selected?: SelectedModelInfo) {
       const base = resolveModelInfo({ options, selected })
+      // The external path only ever uses PROMPT_FIX_API_KEYS (revise() never
+      // reads provider credentials), so show that key here. Looking up a
+      // provider credential/env key instead could display — and copy via C —
+      // a key the plugin never uses on this path.
+      if (options.useOpencodeBuiltin !== true) {
+        const keys = parseApiKeys(process.env.PROMPT_FIX_API_KEYS)
+        return resolveModelInfo({ options, selected, apiKey: keys[0] })
+      }
       let credentials: CredentialLike[] = []
       try {
         credentials = await context.client.credential.list()
@@ -241,8 +264,7 @@ export default Plugin.define({
     }
 
     async function showStatsModal() {
-      const current = pluginStats as PluginStats
-      await context.ui.dialog.alert(formatPluginStatsDisplay(current))
+      await context.ui.dialog.alert(formatPluginStatsDisplay(pluginStats))
     }
 
     // Options are re-read from disk on every run so config edits apply
@@ -272,8 +294,10 @@ export default Plugin.define({
         }
 
         const textareaBefore = readTextareaText(ta)
-        // Strip any slash command prefix from the textarea content so only the draft remains.
-        const draftFromTextarea = textareaBefore.replace(/\/prompt(?::\w+)?\s*/gi, "").trim()
+        // Strip a leading /prompt[:style] prefix if the user typed the command
+        // as text and pressed the shortcut instead of Enter. Anchored on purpose:
+        // a draft that merely mentions "/prompt" must survive untouched.
+        const { draft: draftFromTextarea, strippedPrefix } = stripSlashPrefix(textareaBefore)
 
         // Slash commands pass their raw text after the command name as `input`.
         // OpenCode clears the textarea before dispatching, so `input` is the draft.
@@ -330,8 +354,27 @@ export default Plugin.define({
           generate = async (prompt: string, model?: { providerID: string; id: string; variant?: string }, temperature?: number) => {
             // Note: OpenCode's experimental.generate.text does not yet accept temperature.
             // The parameter is passed through for forward compatibility when OpenCode adds support.
-            const out = await gen.text({ prompt, model })
-            return out.text
+            // The host loads each folder's model list asynchronously when its location boots,
+            // so the first call after startup (or after switching folders) can 404 with
+            // ModelNotFoundError while the registry is still loading. Retry briefly before
+            // surfacing the failure.
+            const delays = MODEL_NOT_FOUND_RETRY_DELAYS_MS
+            for (let attempt = 0; ; attempt++) {
+              if (disposed) throw new Error("[prompt-fix] discarded: plugin was reloaded while working")
+              try {
+                const out = await gen.text({ prompt, model })
+                return out.text
+              } catch (error) {
+                if (!isModelNotReadyError(error) || attempt >= delays.length) throw error
+                if (attempt === 0)
+                  toast("OpenCode couldn't resolve that model yet — retrying for a few seconds...", "info")
+                const detail = error instanceof Error ? error.message : String(error)
+                console.warn(
+                  `[prompt-fix] Built-in generation failed (${detail}); retry ${attempt + 1}/${delays.length} in ${delays[attempt]}ms.`,
+                )
+                await new Promise((resolve) => setTimeout(resolve, delays[attempt]))
+              }
+            }
           }
         }
 
@@ -357,9 +400,12 @@ export default Plugin.define({
           sessionContext,
         })
 
+        if (disposed) return
+
+        // Compare the raw buffer, not stripped drafts: stripping both sides hid
+        // real edits (and prefix mismatches) from this guard.
         const textareaAfter = readTextareaText(ta)
-        const textareaDraft = textareaAfter.replace(/\/prompt(?::\w+)?\s*/gi, "").trim()
-        if (textareaDraft !== draftFromTextarea) {
+        if (textareaAfter !== textareaBefore) {
           console.warn("[prompt-fix] Draft changed while revising; discarding result.")
           return toast("Your draft changed while I was working, so I tossed that result.", "warning")
         }
@@ -375,8 +421,11 @@ export default Plugin.define({
 
         if (result === draft) return toast("Your prompt already reads fine, so I didn't change anything.", "info")
         // Slash-command input: textarea was cleared, replace it wholesale.
-        // Keyboard shortcut: surgical write to preserve chips.
-        const useSurgical = !input?.trim()
+        // Keyboard shortcut: surgical write to preserve chips — unless a
+        // /prompt prefix was stripped, because then the draft no longer matches
+        // the buffer offsets a surgical write relies on, and a full write is
+        // the only safe option.
+        const useSurgical = !input?.trim() && !strippedPrefix
         let written = false
         let writeError = ""
         if (useSurgical) {
@@ -389,8 +438,8 @@ export default Plugin.define({
         if (!written) {
           const actual = readTextareaText(ta)
           console.error(`[prompt-fix] Failed to write revised text (${writeError}).`, {
-            expected: preview(result),
-            actual: preview(actual),
+            expected: preview(result, 160),
+            actual: preview(actual, 160),
           })
           return toast(
             `Couldn't put the revised text back in the prompt box${debug ? ` (${writeError})` : ""}. Check your draft before trying again.`,
@@ -401,7 +450,7 @@ export default Plugin.define({
         toast(`${debug ? `Done via ${modelInfo}. ` : "Done. "}Give it a read before you hit Enter.`, "success")
       } catch (error) {
         console.error("[prompt-fix] Failed to revise prompt:", error)
-        toast(describeUserError(error), "error")
+        if (!disposed) toast(describeUserError(error), "error")
       } finally {
         busy = false
       }
@@ -424,13 +473,17 @@ export default Plugin.define({
     }))
 
     // The keymap fires the exact Ctrl+Alt+G binding as soon as it sees the
-    // chord, so the plugin waits briefly for a follow-up key (S or M) itself
-    // before running the grammar fix. Programmatic/slash/palette invocations
-    // run immediately because they do not include a keyboard event.
+    // chord, so the plugin opens a short action window: follow-up letters run
+    // the styles or open the modals, and waiting runs the plain grammar fix.
+    // Programmatic/slash/palette invocations run immediately because they do
+    // not include a keyboard event.
     function scheduleShortcutFix() {
       cancelPendingShortcutFix()
+      const ta = findPromptTextarea(context.renderer as unknown as RendererLike)
+      shortcutSnapshot = ta ? readTextareaText(ta) : undefined
+      shortcutChordAt = Date.now()
       toast(
-        `Press S for grammar stats, M for model info, or wait ${MODEL_SHORTCUT_DELAY_MS / 1000}s to fix your prompt.`,
+        `Press a letter: F fix, R revised, T technical, H humanized, Y typo, S stats, M model — or wait ${MODEL_SHORTCUT_DELAY_MS / 1000}s to fix.`,
         "info",
       )
       pendingShortcutFix = setTimeout(() => {
@@ -442,12 +495,18 @@ export default Plugin.define({
     commands.unshift({
       id: "prompt.ai-grammar-fix",
       title: "Fix prompt grammar",
-      description: "Tidies the grammar and spelling in your current draft without sending it. Uses OpenCode built-in models when useOpencodeBuiltin is set, otherwise Groq via PROMPT_FIX_API_KEYS.",
+      description: "Opens a short action window: F/R/T/H/Y run the grammar styles, S/M open the stats/model modals, or wait for a plain grammar fix. Uses OpenCode built-in models when useOpencodeBuiltin is set, otherwise Groq via PROMPT_FIX_API_KEYS.",
       bind: "ctrl+alt+g",
       palette: true,
       slash: { name: "prompt", arguments: true as const },
       run: (input?: string, event?: ShortcutKeyEvent) => {
-        if (event && !input?.trim()) return scheduleShortcutFix()
+        if (event && !input?.trim()) {
+          if (busy) {
+            toast("Still working on your prompt — give it a moment.", "info")
+            return
+          }
+          return scheduleShortcutFix()
+        }
         return run("fix", input)
       },
     })
@@ -487,13 +546,23 @@ export default Plugin.define({
     ).keyInput
     const onShortcutKeyPress = (event: ShortcutKeyEvent) => {
       if (pendingShortcutFix !== undefined) {
-        const action = shortcutActionForKey(event)
+        const action = leaderActionForKey(event)
         if (!action) return
+        // Typing check: if the draft changed since the chord, the user is
+        // writing and this key (f/t/h/...) is content, not a command.
+        if (shortcutSnapshot !== undefined) {
+          const ta = findPromptTextarea(context.renderer as unknown as RendererLike)
+          if ((ta ? readTextareaText(ta) : undefined) !== shortcutSnapshot) return
+        }
+        // Too fast to be a reaction to the hint — that's typing, too.
+        if (Date.now() - shortcutChordAt < FOLLOWUP_MIN_DELAY_MS) return
+        if (busy) return
         cancelPendingShortcutFix()
         event.preventDefault?.()
         event.stopPropagation?.()
-        if (action === "stats") void showStatsModal()
-        else void showModelInfoModal()
+        if (action.kind === "stats") void showStatsModal()
+        else if (action.kind === "model") void showModelInfoModal()
+        else void run(action.style)
         return
       }
       if (!activeCopySession || !isPlainKey(event, "c")) return
@@ -509,6 +578,7 @@ export default Plugin.define({
     keyInput?.prependListener?.("keypress", onShortcutKeyPress)
 
     return () => {
+      disposed = true
       cancelPendingShortcutFix()
       activeCopySession = undefined
       keyInput?.off?.("keypress", onShortcutKeyPress)

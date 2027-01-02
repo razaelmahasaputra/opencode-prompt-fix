@@ -1,6 +1,6 @@
 {
   "name": "prompt.ai-grammar-fix",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "An OpenCode TUI plugin that tidies up the grammar and spelling in your prompt draft without sending it.",
   "license": "CC-BY-NC-4.0",
@@ -21,6 +21,8 @@
     "openai": "^7.82.1"
   },
   "devDependencies": {
+    "@opentui/core": "^0.9.19",
+    "@types/bun": "^1.5.0",
     "@types/node": "^26.6.12",
     "husky": "^9.1.7",
     "typescript": "^5.9.3"

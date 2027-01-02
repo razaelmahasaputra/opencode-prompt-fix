@@ -9,11 +9,11 @@ import {
   estimateTokens,
   formatModelInfo,
   formatPluginStatsDisplay,
-  isModelShortcutKey,
+  isModelNotReadyError,
+  leaderActionForKey,
   resetStatsIfNewDay,
   todayDate,
   isPlainKey,
-  isStatsShortcutKey,
   extractPromptContent,
   findPromptTextarea,
   missingTokens,
@@ -27,7 +27,7 @@ import {
   resolveModelInfo,
   restoreProtected,
   revise,
-  shortcutActionForKey,
+  stripSlashPrefix,
   writeRevisedText,
   writeTextareaText,
 } from "./core.ts"
@@ -61,11 +61,11 @@ describe("revise", () => {
   })
 
   test("sends a neutralized <draft> to the configured base URL and cleans the reply", async () => {
-    let sentAuth: string | null = null
+    const sentAuth: string[] = []
     let sentBody: any
     await withMockChat(
       async (request) => {
-        sentAuth = request.headers.get("authorization")
+        sentAuth.push(request.headers.get("authorization") ?? "")
         sentBody = await request.json()
         return Response.json({
           choices: [
@@ -82,7 +82,7 @@ describe("revise", () => {
         expect(out).toBe("Please fix this (</draft>) @tui.ts")
       },
     )
-    expect(sentAuth).toBe("Bearer key-one")
+    expect(sentAuth[0]).toBe("Bearer key-one")
     expect(sentBody.model).toBe("m-test")
     expect(sentBody.temperature).toBe(0.5)
     expect(sentBody.messages[1].content).toContain("__PROMPT_TOKEN_0__")
@@ -146,32 +146,32 @@ describe("revise", () => {
   })
 
   test("uses injected generate function instead of OpenAI SDK when provided", async () => {
-    let receivedPrompt: string | null = null
-    let receivedModel: { providerID: string; id: string } | undefined = null
+    const receivedPrompts: string[] = []
+    const receivedModels: ({ providerID: string; id: string; variant?: string } | undefined)[] = []
     const out = await revise("please fix @tui.ts", {
       generate: async (prompt, model) => {
-        receivedPrompt = prompt
-        receivedModel = model
+        receivedPrompts.push(prompt)
+        receivedModels.push(model)
         return "Fixed it up (__PROMPT_TOKEN_0__)"
       },
       model: "big-pickle",
     })
     expect(out).toBe("Fixed it up (@tui.ts)")
-    expect(receivedPrompt).toContain("__PROMPT_TOKEN_0__")
-    expect(receivedPrompt).not.toContain("@tui.ts")
-    expect(receivedModel).toEqual({ providerID: "opencode", id: "big-pickle" })
+    expect(receivedPrompts[0]).toContain("__PROMPT_TOKEN_0__")
+    expect(receivedPrompts[0]).not.toContain("@tui.ts")
+    expect(receivedModels[0]).toEqual({ providerID: "opencode", id: "big-pickle" })
   })
 
   test("generate path with no model uses undefined model ref", async () => {
-    let receivedModel: { providerID: string; id: string } | undefined = null
+    const receivedModels: ({ providerID: string; id: string; variant?: string } | undefined)[] = []
     const out = await revise("hello world", {
       generate: async (_prompt, model) => {
-        receivedModel = model
+        receivedModels.push(model)
         return "revised"
       },
     })
     expect(out).toBe("revised")
-    expect(receivedModel).toBeUndefined()
+    expect(receivedModels[0]).toBeUndefined()
   })
 
   test("generate path rejects empty result", async () => {
@@ -183,19 +183,19 @@ describe("revise", () => {
   })
 
   test("generate path embeds system instructions in the prompt", async () => {
-    let receivedPrompt: string | null = null
+    const receivedPrompts: string[] = []
     await revise("please fix this", {
       generate: async (prompt) => {
-        receivedPrompt = prompt
+        receivedPrompts.push(prompt)
         return "<prompt>Fixed.</prompt>"
       },
       style: "fix",
       model: "big-pickle",
     })
-    expect(receivedPrompt).toContain("language editor")
-    expect(receivedPrompt).toContain("<draft>")
-    expect(receivedPrompt).toContain("please fix this")
-    expect(receivedPrompt).toContain("<prompt>")
+    expect(receivedPrompts[0]).toContain("language editor")
+    expect(receivedPrompts[0]).toContain("<draft>")
+    expect(receivedPrompts[0]).toContain("please fix this")
+    expect(receivedPrompts[0]).toContain("<prompt>")
   })
 
   test("generate path recovers when model repeats a protected token", async () => {
@@ -208,6 +208,36 @@ describe("revise", () => {
     })
     // dedupe keeps first occurrence, restores to "<prompt>"
     expect(out).toBe("<prompt> and again ")
+  })
+
+  test("literal placeholder collision in the draft fails closed", async () => {
+    // The draft literally contains __PROMPT_TOKEN_0__, which collides with the
+    // placeholder generated for /commit — the model couldn't tell them apart.
+    await expect(
+      revise("explain __PROMPT_TOKEN_0__ and use /commit", {
+        generate: async () => "<prompt>x</prompt>",
+      }),
+    ).rejects.toThrow("literal __PROMPT_TOKEN_0__")
+  })
+
+  test("a literal placeholder beyond the token count is left alone", async () => {
+    // Only one token is generated, so __PROMPT_TOKEN_9__ cannot collide.
+    const out = await revise("keep __PROMPT_TOKEN_9__ and use /commit", {
+      generate: async () => "<prompt>keep __PROMPT_TOKEN_9__ and use __PROMPT_TOKEN_0__</prompt>",
+    })
+    expect(out).toBe("keep __PROMPT_TOKEN_9__ and use /commit")
+  })
+
+  test("built-in path splits a multi-slash model ref at the first slash", async () => {
+    const seen: ({ providerID: string; id: string; variant?: string } | undefined)[] = []
+    await revise("hello", {
+      generate: async (_prompt, model) => {
+        seen.push(model)
+        return "<prompt>hi</prompt>"
+      },
+      model: "console-nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    })
+    expect(seen[0]).toEqual({ providerID: "console-nvidia", id: "nvidia/nemotron-3.5-super-vl-120b-a12b" })
   })
 })
 
@@ -235,7 +265,7 @@ describe("rigid-token masking (tag/slash/@file)", () => {
     let out = ""
     await withMockChat(
       async (request) => {
-        const body = await request.json()
+        const body = (await request.json()) as { messages: { content: string }[] }
         sent = body.messages[1].content
         // The LLM replies with placeholders intact but the sentence fixed
         const content = sent
@@ -302,6 +332,18 @@ describe("rigid-token masking (tag/slash/@file)", () => {
     expect(tokens).toEqual([])
     expect(masked).toBe("pick and/or either one")
   })
+
+  test("sentence punctuation after a command and email addresses stay editable", () => {
+    const { masked, tokens } = maskProtected("please /commit. now")
+    expect(tokens).toEqual(["/commit"])
+    expect(masked).toBe("please __PROMPT_TOKEN_0__. now")
+    const email = maskProtected("email foo@bar.com please")
+    expect(email.tokens).toEqual([])
+    expect(email.masked).toBe("email foo@bar.com please")
+    // A quoted mention at a boundary is still protected.
+    const quoted = maskProtected('say "@tui.ts" here')
+    expect(quoted.tokens).toContain("@tui.ts")
+  })
 })
 
 describe("opencode.json config", () => {
@@ -309,6 +351,11 @@ describe("opencode.json config", () => {
     const text =
       '\uFEFF{\n  // line comment\n  "url": "https://example.com/a//b",\n  /* block comment */\n  "items": [1, 2,],\n}'
     expect(parseJsonc(text)).toEqual({ url: "https://example.com/a//b", items: [1, 2] })
+  })
+
+  test("parseJsonc keeps escaped quotes and backslashes inside strings", () => {
+    const text = '{ "a": "he said \\"hi\\"", "path": "C:\\\\dir", "b": 1 }'
+    expect(parseJsonc(text)).toEqual({ a: 'he said "hi"', path: "C:\\dir", b: 1 })
   })
 
   test("extracts options from the plugin entry in opencode.json", () => {
@@ -391,26 +438,37 @@ describe("describeModelDisplay", () => {
   })
 })
 
-describe("shortcut keys", () => {
-  test("maps plain S to stats and plain M to model info, rejecting chords", () => {
-    expect(isStatsShortcutKey({ name: "s" })).toBe(true)
-    expect(isStatsShortcutKey({ name: "S", shift: true })).toBe(true)
-    expect(isStatsShortcutKey({ name: "s", ctrl: true })).toBe(false)
-    expect(isStatsShortcutKey({ name: "s", meta: true })).toBe(false)
-    expect(isStatsShortcutKey({ name: "g" })).toBe(false)
-    expect(isStatsShortcutKey(undefined)).toBe(false)
+describe("leader action keys", () => {
+  test("maps the plain letters to their window actions", () => {
+    expect(leaderActionForKey({ name: "f" })).toEqual({ kind: "style", style: "fix" })
+    expect(leaderActionForKey({ name: "r" })).toEqual({ kind: "style", style: "revised" })
+    expect(leaderActionForKey({ name: "t" })).toEqual({ kind: "style", style: "technical" })
+    expect(leaderActionForKey({ name: "h" })).toEqual({ kind: "style", style: "humanized" })
+    expect(leaderActionForKey({ name: "y" })).toEqual({ kind: "style", style: "typo" })
+    expect(leaderActionForKey({ name: "s" })).toEqual({ kind: "stats" })
+    expect(leaderActionForKey({ name: "m" })).toEqual({ kind: "model" })
+    expect(leaderActionForKey({ name: "M", shift: true })).toEqual({ kind: "model" })
+  })
 
-    expect(isModelShortcutKey({ name: "m" })).toBe(true)
-    expect(isModelShortcutKey({ name: "M", shift: true })).toBe(true)
-    expect(isModelShortcutKey({ name: "m", ctrl: true })).toBe(false)
-    expect(isModelShortcutKey({ name: "m", super: true })).toBe(false)
-    expect(isModelShortcutKey({ name: "s" })).toBe(false)
+  test("rejects modified and unknown keys", () => {
+    expect(leaderActionForKey({ name: "f", ctrl: true })).toBeUndefined()
+    expect(leaderActionForKey({ name: "f", meta: true })).toBeUndefined()
+    expect(leaderActionForKey({ name: "f", super: true })).toBeUndefined()
+    expect(leaderActionForKey({ name: "s", option: true })).toBeUndefined()
+    expect(leaderActionForKey({ name: "m", hyper: true })).toBeUndefined()
+    expect(leaderActionForKey({ name: "x" })).toBeUndefined()
+    expect(leaderActionForKey({ name: "g" })).toBeUndefined()
+    expect(leaderActionForKey(undefined)).toBeUndefined()
+  })
 
-    expect(shortcutActionForKey({ name: "s" })).toBe("stats")
-    expect(shortcutActionForKey({ name: "m" })).toBe("model")
-    expect(shortcutActionForKey({ name: "x" })).toBeUndefined()
+  test("isPlainKey stays strict for the modal copy flow", () => {
     expect(isPlainKey({ name: "c" }, "c")).toBe(true)
     expect(isPlainKey({ name: "c", ctrl: true }, "c")).toBe(false)
+    // opentui's key event carries `option` (macOS Alt/Option) and `hyper`,
+    // not `alt` — verified against the host's bundled KeyHandler.
+    expect(isPlainKey({ name: "s", option: true }, "s")).toBe(false)
+    expect(isPlainKey({ name: "s", hyper: true }, "s")).toBe(false)
+    expect(isPlainKey({ name: "s", shift: true }, "s")).toBe(true)
   })
 })
 
@@ -598,12 +656,79 @@ describe("describeUserError", () => {
     )
   })
 
+  test("maps built-in ModelNotFoundError to loading advice", () => {
+    const error = new Error("Model not found: console-nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b")
+    error.name = "ModelNotFoundError"
+    expect(describeUserError(error)).toContain("hasn't loaded that model yet")
+    expect(describeUserError(new Error("Model not found: groq/llama-3.3-70b"))).toContain("hasn't loaded that model yet")
+    // Name-tagged shape with an innocuous message: the SDK carries the tag in
+    // error.name, so the toast must key off the name too, not just the message.
+    const nameOnly = new Error("boom")
+    nameOnly.name = "Generate.ModelNotFoundError"
+    expect(describeUserError(nameOnly)).toContain("hasn't loaded that model yet")
+  })
+
+  test("maps literal placeholder collision to rephrase advice", () => {
+    expect(
+      describeUserError(
+        new Error("Found a literal __PROMPT_TOKEN_0__ placeholder in the draft, so I won't revise it."),
+      ),
+    ).toContain("internal placeholders")
+  })
+
   test("falls back cleanly for unknown errors and empty values", () => {
     expect(describeUserError(new Error("weird internal failure"))).toContain(
       "Something went wrong while revising your prompt",
     )
     expect(describeUserError("")).toContain("Something went wrong")
     expect(describeUserError(undefined)).toContain("Something went wrong")
+  })
+})
+
+describe("isModelNotReadyError", () => {
+  test("recognizes the host's ModelNotFoundError shapes", () => {
+    const named = new Error("Model not found: console-nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b")
+    named.name = "ModelNotFoundError"
+    expect(isModelNotReadyError(named)).toBe(true)
+    expect(isModelNotReadyError(new Error("Model not found: groq/llama-3.3-70b"))).toBe(true)
+    expect(isModelNotReadyError({ name: "Generate.ModelNotFoundError", message: "boom" })).toBe(true)
+  })
+
+  test("ignores unrelated errors and non-objects", () => {
+    expect(isModelNotReadyError(new Error("connection failed"))).toBe(false)
+    expect(isModelNotReadyError(new Error("HTTP 404: no model"))).toBe(false)
+    expect(isModelNotReadyError(null)).toBe(false)
+    expect(isModelNotReadyError(undefined)).toBe(false)
+    expect(isModelNotReadyError("Model not found")).toBe(false)
+  })
+})
+
+describe("stripSlashPrefix", () => {
+  test("strips only a leading /prompt[:style] prefix", () => {
+    expect(stripSlashPrefix("/prompt fix my grammar")).toEqual({ draft: "fix my grammar", strippedPrefix: true })
+    expect(stripSlashPrefix("/prompt:typo hello there")).toEqual({ draft: "hello there", strippedPrefix: true })
+    expect(stripSlashPrefix("/prompt")).toEqual({ draft: "", strippedPrefix: true })
+    expect(stripSlashPrefix("/prompt   spaced draft")).toEqual({ draft: "spaced draft", strippedPrefix: true })
+  })
+
+  test("the anchor is strict: no leading whitespace before the prefix", () => {
+    // The prompt box holds exactly what the user typed, so a real prefix starts
+    // at index 0; anything else stays in the draft untouched (fail-safe).
+    expect(stripSlashPrefix("  /prompt leading spaces draft")).toEqual({
+      draft: "/prompt leading spaces draft",
+      strippedPrefix: false,
+    })
+  })
+
+  test("never touches /prompt appearing later or inside a longer command", () => {
+    expect(stripSlashPrefix("explain how /prompt works in opencode")).toEqual({
+      draft: "explain how /prompt works in opencode",
+      strippedPrefix: false,
+    })
+    expect(stripSlashPrefix("/promptify docs")).toEqual({ draft: "/promptify docs", strippedPrefix: false })
+    expect(stripSlashPrefix("/prompt-fix")).toEqual({ draft: "/prompt-fix", strippedPrefix: false })
+    expect(stripSlashPrefix("normal draft text")).toEqual({ draft: "normal draft text", strippedPrefix: false })
+    expect(stripSlashPrefix("")).toEqual({ draft: "", strippedPrefix: false })
   })
 })
 
@@ -623,6 +748,11 @@ describe("cleanOutput & protected tokens", () => {
   test("detects attachments", () => {
     expect(ATTACHMENT_RE.test("hello [Image 1]")).toBe(true)
     expect(ATTACHMENT_RE.test("plain hello")).toBe(false)
+    // Marker syntax only: bare bracketed words in prose don't match.
+    expect(ATTACHMENT_RE.test("open the [File] menu")).toBe(false)
+    expect(ATTACHMENT_RE.test("the [Images] tab")).toBe(false)
+    expect(ATTACHMENT_RE.test("see [Pasted ~12 lines] above")).toBe(true)
+    expect(ATTACHMENT_RE.test("asset [SVG: logo.svg] attached")).toBe(true)
   })
 })
 
@@ -747,5 +877,38 @@ describe("prompt textarea", () => {
     ta.editBuffer.owner = ta
     expect(writeRevisedText(ta, original, revised)).toBe(true)
     expect(readTextareaText(ta)).toBe(revised)
+  })
+
+  test("writeRevisedText round-trips CRLF text", () => {
+    const original = "baris satu\r\nbaris dua wrold"
+    const revised = "baris satu\r\nbaris dua world"
+    const ta = fakeTextarea("textarea-3", original, true)
+    ta.editBuffer.owner = ta
+    expect(writeRevisedText(ta, original, revised)).toBe(true)
+    expect(readTextareaText(ta)).toBe(revised)
+  })
+
+  test("writeRevisedText restores the backup when verification fails", () => {
+    const original = "hello wrold"
+    const revised = "hello world"
+    const ta = fakeTextarea("textarea-3", original, true)
+    ta.editBuffer.owner = ta
+    // Sabotage: deleteRange does nothing, so the readback can't match.
+    ta.editBuffer.deleteRange = () => {}
+    expect(writeRevisedText(ta, original, revised)).toBe(false)
+    expect(readTextareaText(ta)).toBe(original)
+    expect(ta.editBuffer.ops).toContain("setText")
+  })
+
+  test("writeTextareaText restores the previous text when verification fails", () => {
+    const ta = fakeTextarea("textarea-3", "initial", true)
+    ta.editBuffer.owner = ta
+    const setTexts: string[] = []
+    ta.editBuffer.setText = (t: string) => {
+      setTexts.push(t)
+      if (setTexts.length === 1) ta.plainText = "stale readback"
+    }
+    expect(writeTextareaText(ta, "new text")).toBe(false)
+    expect(setTexts).toEqual(["new text", "initial"])
   })
 })

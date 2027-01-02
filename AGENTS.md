@@ -9,10 +9,10 @@ Context for AI agents working on this repository.
 - **Type:** OpenCode TUI plugin (TypeScript, no build step)
 - **Purpose:** Tidies up grammar, spelling, and clarity of the prompt draft currently being typed, without sending it. Preserves rigid tokens (skill/file/agent elements, slash commands, @mentions, URLs, code).
 - **Plugin id:** `prompt.ai-grammar-fix`
-- **Keybindings:** `Ctrl+Alt+G` (fix prompt, waits 2s for follow-up `S`/`M`), `Ctrl+Alt+G+S` within that delay (show stats modal), `Ctrl+Alt+G+M` within that delay (show model info modal with `C` copy action)
+- **Keybindings:** `Ctrl+Alt+G` opens a 2s action window: `F` fix, `R` revised, `T` technical, `H` humanized, `Y` typo, `S` stats modal, `M` model info modal (with `C` copy action); waiting runs the plain grammar fix. The window ignores keys while you type (buffer snapshot + 250ms reaction guard in `FOLLOWUP_MIN_DELAY_MS`).
 - **Slash commands:** `/prompt` (default fix), `/prompt:fix`, `/prompt:revised`, `/prompt:technical`, `/prompt:humanized`, `/prompt:typo`
 - **Runtime deps:** `@opencode/plugin ^2.6.7`, `openai ^7.82.1`
-- **Dev deps:** `@types/node`, `typescript`
+- **Dev deps:** `@types/node`, `@types/bun`, `@opentui/core` (types only, for matching real key events), `typescript`, `husky`
 
 ## Directory layout
 
@@ -36,7 +36,7 @@ AGENTS.md
 ## Code quality checks (run before every commit)
 
 ```sh
-bun test              # must pass (currently 51 tests)
+bun test              # must pass (currently 72 tests)
 ./node_modules/.bin/tsc --noEmit   # must be clean
 ```
 
@@ -96,7 +96,8 @@ The live plugin runs from `~/.config/opencode/plugins/prompt-ai-grammar-fix/` (O
 ## Important invariants
 
 - `revise()` is the only network path; uses OpenAI SDK with key rotation.
-- `writeRevisedText` is the only write path in `tui.ts`.
+- Keyboard fixes write via `writeRevisedText` (surgical, preserves atomic marks); slash-command input and drafts with a stripped `/prompt` prefix use the full-buffer write, because surgical offsets only match when the draft is exactly the buffer.
+- Built-in generation retries transient `ModelNotFoundError` (OpenCode loads each folder's model list asynchronously at startup, so the first call after boot can 404). Delays live in `MODEL_NOT_FOUND_RETRY_DELAYS_MS` in `core.ts`.
 - Protected tokens (skill/file/agent elements, slash commands, @mentions, URLs, code) must never be altered by the LLM; they are masked to placeholders and restored with strict checks.
 - Plugin never submits a prompt or sends the draft as a chat message.
 
